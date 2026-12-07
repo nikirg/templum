@@ -1,0 +1,430 @@
+# Development Guide
+
+## What this project is
+
+The core of a product: **entities**, the **routers** that expose them over HTTP, and **handlers** that react to writes of entities. It runs on the `templum` runtime, which owns storage, transactions, the run queue and the `/runs` api. The project holds only what is specific to the product.
+
+Every process starts by writing an entity: a user writes one through a router, a handler writes one, or a schedule creates one on its slot. Handlers react to those writes. **Business logic lives only in handlers.** Every entity is read and written through its `EntityService` from the runtime; the project never writes services. Routers translate HTTP, handlers decide.
+
+```text
+router  → EntityService[Entity]      (HTTP)
+handler → EntityService[Entity]      (reaction to a write)
+```
+
+### Rule levels
+
+* **Required** — must be followed; a reviewer rejects the change otherwise.
+* **Default** — the preferred convention unless there is a clear reason otherwise.
+
+---
+
+## Kinds of change
+
+### Required
+
+Every feature is made of these changes and only these:
+
+| Change                              | Where                                          |
+| ----------------------------------- | ---------------------------------------------- |
+| Add or change an entity             | `app/domains/<entity>/entity.py`               |
+| Add or change its request models    | `app/domains/<entity>/schemas.py`              |
+| Add or change its router            | `app/domains/<entity>/router.py`               |
+| Add or change its access policy     | `app/domains/<entity>/access.py`               |
+| Add or change its handlers          | `app/domains/<entity>/handlers/<handler>.py`   |
+| Add or change a client              | `app/clients/<client>/`                        |
+| Wire any of the above               | `app/setups/local.py`, `app/routers.py`        |
+| Test any of the above               | `tests/`                                       |
+
+These paths are the **feature zone**. Everything else (`app/cli/`, `app/config.py`, `pyproject.toml`, CI, Dockerfile) is the **framework zone**. Entity services (`EntityService`), dependency injection (`DependencySetup`, `DependencyInjector`) and authentication (`StaticTokenAuthenticator`, `CurrentPrincipal`) come from `templum.runtime.http`; they are not part of the project.
+
+* Do not change the framework zone as part of a feature. If a feature seems to need it (a new dependency, a new setting, a new kind of code), stop and ask the engineer.
+* CI runs `scripts/check_feature_paths.py`: a pull request that touches the framework zone fails that check and needs an engineer's review.
+* Do not add code of other kinds: no background loops, no workers, no helpers modules outside a domain. If the task does not fit the kinds above, ask.
+
+---
+
+## Project Structure
+
+```text
+app/
+├── cli/
+│   ├── main.py              # framework: the CLI, its commands listed
+│   └── serve.py             # framework: `serve` runs the setup's api
+├── config.py                # framework: settings and setup selection
+├── setups/
+│   └── local.py             # feature: creates services, clients, registers handlers
+├── routers.py               # feature: every router, listed
+├── domains/
+│   └── <entity>/
+│       ├── entity.py        # the entity model
+│       ├── schemas.py       # request bodies of its router
+│       ├── router.py        # optional: its HTTP api
+│       ├── access.py        # optional: who may do what through the api
+│       └── handlers/        # at most two: one transactional, one background
+│           └── <handler>.py # one handler per file
+└── clients/
+    └── <client>/
+        ├── base.py          # the interface handlers depend on
+        ├── <backend>.py     # the real implementation
+        └── fake.py          # the fake for tests
+tests/
+└── domains/<entity>/        # test_router.py, test_<handler>.py
+```
+
+---
+
+## Entities
+
+### Required
+
+* An entity is a `DomainEntity` subclass with typed fields; its name in runs is the class name in snake case (`ClaimCheck` → `claim_check`).
+* Do not declare `id`, `created_at`, `updated_at`, `created_by`, `updated_by`: the runtime fills them on every write.
+* Invariants of one entity are pydantic validators on the entity. Invariants across entities are transactional handlers (below).
+* A child entity refers to its parent by a field `<parent>_id: UUID`.
+* A business status is a plain field written by handlers (`status: ClaimStatus`). Whether handlers are still processing the entity is what `RunTracker.processing` shows; do not mirror it in fields.
+* A request for work is itself an entity: to "check claims of payer X for a period", create a `ClaimsCheck` entity with those fields; a handler reacts to its creation and writes the outcome back to it.
+* Time in an entity that may be created by a schedule is relative to its creation (`lookback_days: int`, `as_of: date | None` meaning "the creation date"), never an absolute date baked into the schedule.
+
+```python
+from enum import StrEnum
+from uuid import UUID
+
+from templum import DomainEntity
+
+
+class ClaimStatus(StrEnum):
+    NEW = "new"
+    SUBMITTED = "submitted"
+
+
+class Claim(DomainEntity):
+    payer_id: UUID
+    number: str
+    amount_cents: int
+    status: ClaimStatus = ClaimStatus.NEW
+```
+
+---
+
+## Services
+
+Every entity has one `EntityService[Entity]` from the runtime, created in the setup. It is the only way to read and write the entity, for routers and handlers alike; the project never writes a service of its own and never touches a repository.
+
+| Method                                         | Does                                                        |
+| ---------------------------------------------- | ----------------------------------------------------------- |
+| `get(id)` / `get_existing(id)`                 | the entity, or `None` / `EntityNotFound`                    |
+| `find(where, limit=, offset=)`                 | entities whose fields equal `where`, oldest first           |
+| `create(entity, author, options)`              | writes a new entity, returns `WriteResult` (item and runs)  |
+| `update(entity, author, options)`              | writes the whole entity; changed fields are found by diff   |
+| `update_fields(id, changes, author, options)`  | reads the current entity and writes it with `changes`       |
+| `delete(id, author, options)`                  | deletes it                                                  |
+| `transaction()`                                | `async with`: writes inside commit or roll back together    |
+
+What happens on a write is decided only by the entity's handlers, registered with `register_handlers`.
+
+---
+
+## Routers
+
+A router is a transport wrapper: parse the request, check access, call a service, shape the response.
+
+### Required
+
+* Write every route explicitly in `app/domains/<entity>/router.py` with a module-level `router = APIRouter(...)`, and list it in `app/routers.py`.
+* Get entity services through `Depends(DependencyInjector.provide(EntityService[Entity]))`, the caller through `CurrentPrincipal`, the run tracker through `Depends(DependencyInjector.provide(RunTracker))`. Never take a repository.
+* Request bodies are models from `schemas.py` (`ClaimCreate`, `ClaimUpdate`) listing exactly what a client may send: never the entity itself, never ids of parents, statuses or other fields handlers own. Wrap them in `WriteRequest[...]` so the client can pass write options and `wait`.
+* Responses are `EntityResponse[Entity]` (an entity with its `processing`), `EntityWriteResponse[Entity]` (after a write, with the runs it started, waited for with `run_tracker.wait(written.runs, body.wait)`) and `EntityPage[Entity]`.
+* Before every write, ask the entity's access policy (`can_create`, `can_update`, `can_delete`) and `raise AccessDenied(...)` when it refuses. An entity the caller may not read (`can_read`, `read_filter`) is answered as missing: `raise EntityNotFound(...)`.
+* Raise the runtime's errors as they are; the app turns them into status codes (`AccessDenied` 403, `EntityNotFound` 404, `EntityBusy` 409, `WriteRejected` 422). Use `status.HTTP_*` constants for success codes.
+* The only conditions in a route are access checks and "not found". Anything else (`if` on a status, a call to a client, a computation) is business logic and belongs in a handler.
+
+### Nested paths
+
+A child entity is served under its parent: `/payers/{payer_id}/claims`, `/payers/{payer_id}/claims/{claim_id}`.
+
+* Every route of a child first reads the parent through the parent's `EntityService` and checks the parent's policy (`can_read`); a missing or unreadable parent is `EntityNotFound`. This also hides the children of parents the caller cannot see.
+* The parent id comes only from the path: it is set on the child at creation and is never in a request model, so a child cannot be moved to another parent through the api.
+* A child read by id must belong to the parent in the path, else `EntityNotFound`.
+* One level only: a grandchild is served under its nearest parent (`/claims/{claim_id}/notes`), not under the whole chain.
+* What happens to children when a parent is deleted is a handler's decision: a transactional handler on the parent's `on_deleted` rejects the delete (`WriteRejected`), or a handler deletes the children.
+
+```python
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, status
+from templum import EntityNotFound, EntityService
+from templum.runtime.http import (
+    CurrentPrincipal,
+    DependencyInjector,
+    EntityPage,
+    EntityWriteResponse,
+    RunTracker,
+    WriteRequest,
+)
+
+from app.domains.claim.entity import Claim
+from app.domains.claim.schemas import ClaimCreate
+from app.domains.payer.access import PayerAccess
+from app.domains.payer.entity import Payer
+
+router = APIRouter(prefix="/payers/{payer_id}/claims", tags=["claims"])
+payer_access = PayerAccess()
+
+Payers = Annotated[
+    EntityService[Payer], Depends(DependencyInjector.provide(EntityService[Payer]))
+]
+Claims = Annotated[
+    EntityService[Claim], Depends(DependencyInjector.provide(EntityService[Claim]))
+]
+Runs = Annotated[RunTracker, Depends(DependencyInjector.provide(RunTracker))]
+
+
+async def _readable_payer(
+    payers: EntityService[Payer], payer_id: UUID, principal: CurrentPrincipal
+) -> None:
+    payer = await payers.get(payer_id)
+    if payer is None or not payer_access.can_read(principal, payer):
+        raise EntityNotFound(f"payer {payer_id}")
+
+
+@router.post("", status_code=status.HTTP_201_CREATED)
+async def create_claim(
+    payer_id: UUID,
+    body: WriteRequest[ClaimCreate],
+    principal: CurrentPrincipal,
+    payers: Payers,
+    claims: Claims,
+    runs: Runs,
+) -> EntityWriteResponse[Claim]:
+    await _readable_payer(payers, payer_id, principal)
+    claim = Claim(payer_id=payer_id, **body.data.model_dump())
+    written = await claims.create(claim, principal.as_author(), body.options)
+    return EntityWriteResponse(
+        item=written.item, runs=await runs.wait(written.runs, body.wait)
+    )
+
+
+@router.get("")
+async def list_claims(
+    payer_id: UUID,
+    principal: CurrentPrincipal,
+    payers: Payers,
+    claims: Claims,
+    limit: int = 50,
+    offset: int = 0,
+) -> EntityPage[Claim]:
+    await _readable_payer(payers, payer_id, principal)
+    found = await claims.find({"payer_id": payer_id}, limit=limit, offset=offset)
+    return EntityPage(items=found)
+```
+
+---
+
+## Access policies
+
+An entity without `access.py` is open to every authenticated caller. A policy decides per caller; routers ask it, handlers never do.
+
+```python
+from typing import Any
+
+from templum import AccessPolicy, Principal
+
+from app.domains.payer.entity import Payer
+
+
+class PayerAccess(AccessPolicy[Payer]):
+    def can_create(self, principal: Principal, entity: Payer) -> bool:
+        return True
+
+    def can_update(self, principal: Principal, current: Payer, updated: Payer) -> bool:
+        return current.owner_id == principal.user_id
+
+    def can_delete(self, principal: Principal, current: Payer) -> bool:
+        return False
+
+    def read_filter(self, principal: Principal) -> dict[str, Any] | None:
+        return {"owner_id": principal.user_id}
+```
+
+---
+
+## Handlers
+
+A handler reacts to writes of one entity. The entity is the generic parameter; the writes are class arguments. An entity has at most two handlers: one transactional and one in the background.
+
+```python
+from pydantic import BaseModel
+from templum import EntityHandler, EntityService, RunContext, RunSkipped
+
+from app.clients.payer_portal.base import PayerPortal
+from app.domains.claim.entity import Claim, ClaimStatus
+
+
+class ClaimSubmitted(BaseModel):
+    portal_reference: str
+
+
+class SubmitClaim(EntityHandler[Claim, ClaimSubmitted], on_created=True):
+    def __init__(self, claims: EntityService[Claim], payer_portal: PayerPortal) -> None:
+        self.claims = claims
+        self.payer_portal = payer_portal
+
+    async def run(self, entity_snapshot: Claim, context: RunContext) -> ClaimSubmitted:
+        if entity_snapshot.amount_cents <= 0:
+            raise RunSkipped("nothing to submit")
+        with context.progress.step("submit", "Submit the claim to the payer portal"):
+            reference = await self.payer_portal.submit(entity_snapshot)
+        await self.claims.update_fields(
+            entity_snapshot.id,
+            {"status": ClaimStatus.SUBMITTED, "portal_reference": reference},
+            context.author,
+        )
+        return ClaimSubmitted(portal_reference=reference)
+```
+
+### Subscription
+
+* `on_created=True`, `on_deleted=True`.
+* `on_updated=True` reacts to any change; `on_updated=(Claim.status, Claim.amount_cents)` only to changes of those fields. Always list fields as `Entity.field`, never as strings: the type checker checks them.
+* A write made by a handler never starts the same handler again.
+* A handler subscribed to several writes tells them apart by `context.operation` (`WriteOperation.CREATED`, `UPDATED`, `DELETED`) and `context.changed_fields`.
+* On a write, the transactional handler runs first, inside the write; the background handler runs after the commit. Runs of one handler for one entity execute strictly one after another.
+
+### Kinds of handler
+
+| Base class                          | Runs                                  | Use for                                                    |
+| ----------------------------------- | ------------------------------------- | ---------------------------------------------------------- |
+| `EntityHandler[Entity, Result]`     | in the background, after the commit   | almost everything; `run` returns the result of the run     |
+| `StreamingEntityHandler[Entity, Chunk]` | in the background                 | output a client reads while it is produced (an LLM reply); `run` yields chunks, the final text is saved to an entity |
+| `TransactionalEntityHandler[Entity, Result]` | inside the write's transaction | invariants across entities: `raise WriteRejected(reason)` rejects the write (422) and rolls back everything |
+
+### Required
+
+* At most one transactional and one background handler per entity. Several things to do on one write are steps of that one handler, in order. A process that continues later (wait for a decision, then act on it) is one handler that sleeps between steps, or a separate entity with its own handlers.
+* Depend on entity services (`EntityService[Entity]`, any entity's, its own included) and clients, passed to the constructor; never on repositories.
+* `run` gets `entity_snapshot`: the entity as the write left it (as it was before, for a delete). It is what happened, not the current state: read the current state through the service when the handler needs it.
+* Pass `context.author` to every write.
+* `return` only the findings of the run (a typed model or `None`), never ids of entities it created: those are visible through `created_by`.
+* Unmet preconditions are `raise RunSkipped(reason)`, not a failure.
+* A run may be retried after it failed halfway: before a step with an outside effect (submitting to a portal, sending an email), read the current entity and skip the step if its result is already recorded.
+* Retries and timeouts are the handler's own code (`asyncio.timeout`, a loop with a limit). The runtime never retries a failed run; an engineer may retry it through `/runs`.
+* A long handler checks `context.cancel_requested` (or calls `context.raise_if_cancel_requested()`) where stopping is safe. Wait for a moment with `await context.sleep_until(moment)`, never `asyncio.sleep` over minutes: a sleeping run holds no slot.
+* A handler never waits for other runs. When it needs the result of another entity's handler, it subscribes to the fields that handler writes.
+* No CPU-bound or blocking work in handlers: they run as coroutines inside the api. Heavy work is a separate service the handler calls through a client.
+* Class arguments for special cases: `max_concurrent_runs=N` (a limit across all replicas, e.g. for a rate-limited portal), `cancel_previous_runs=True` (a new write cancels earlier unfinished runs for the entity: the latest write wins).
+
+---
+
+## Clients
+
+A client is the only way a handler reaches the outside (a payer portal, an LLM, email).
+
+### Required
+
+* `base.py` holds the interface (an ABC) with typed models; handlers depend on it.
+* The real implementation validates responses at the boundary and turns them into those models.
+* `fake.py` holds an in-memory implementation used by tests.
+
+---
+
+## CLI commands
+
+The CLI is how a setup is started; `app/cli/` belongs to the framework zone, and a new command needs the engineer.
+
+### Required
+
+* One command per module in `app/cli/`, listed in `app/cli/main.py`.
+* A command only: validates its options (typer types and limits), turns them into the settings of a setup (`Config`), starts the setup with `run_api(config.build_setup, ...)` from `templum.runtime.http` (it builds, initializes and serves the setup, and disposes it at the end), and turns every reason the setup cannot start into a clear message and an exit code (`2` for invalid settings, `1` for `SetupFailed`: a setup that cannot be built or initialized).
+* No business logic and no wiring in a command: what runs is decided by handlers, what exists by the setup.
+
+---
+
+## Wiring
+
+`app/setups/local.py` creates everything, explicitly, as a `DependencySetup` from `templum.runtime.http`, in this order: the run service, the entity services, the clients, then the handlers of each entity, registered with its service. Services exist before any handler, so handlers can take any service. Routers get what is listed in `INJECTABLE`.
+
+```python
+class LocalSetup(DependencySetup):
+    INJECTABLE = (EntityService[Payer], EntityService[Claim])
+
+    def __init__(self, config: Config) -> None:
+        database = MemoryDatabase()
+        self.run_service = RunService(database, MemoryRunOutputStore())
+        self.run_tracker = RunTracker(self.run_service)
+        self.authenticator = StaticTokenAuthenticator(config.APP_AUTH_TOKEN)
+
+        self.payer_service = EntityService(
+            Repository(Payer, database, self.run_service)
+        )
+        self.claim_service = EntityService(
+            Repository(Claim, database, self.run_service)
+        )
+        payer_portal = HttpPayerPortal()
+
+        self.claim_service.register_handlers(
+            transactional_handler=CheckClaim(self.claim_service),
+            background_handler=SubmitClaim(self.claim_service, payer_portal),
+        )
+```
+
+`app/routers.py` lists every router: `ROUTERS = [payer_router, claim_router]`. A service, handler or router that is not created, registered or listed does not exist.
+
+---
+
+## Tests
+
+### Required
+
+* Every handler has tests in `tests/domains/<entity>/test_<handler>.py`: build the entity services on `MemoryDatabase`, register only the handler under test, write the entity through its service, run `await run_service.run_until_queue_empty()`, then check the run (`run_service.get(run_id)`) and the entities it wrote. Cover the outcomes the handler has: done, skipped, failed, rejected.
+* Every router has tests in `tests/domains/<entity>/test_router.py` through `TestClient(create_api(Config(...).build_setup(), ROUTERS))`: request parsing, access (403, hidden as 404), nested paths, status codes. Do not re-test handlers there.
+* Use the client fakes, never the real clients.
+* `run_until_queue_empty()` also waits for runs sleeping in `sleep_until` for at most a second (`include_sleeps_up_to`): give handlers that poll a short interval in tests, through their constructor.
+
+```python
+@pytest.mark.asyncio
+async def test_submit_claim_marks_it_submitted() -> None:
+    database = MemoryDatabase()
+    run_service = RunService(database, MemoryRunOutputStore())
+    claims = EntityService(Repository(Claim, database, run_service))
+    claims.register_handlers(background_handler=SubmitClaim(claims, FakePayerPortal()))
+
+    written = await claims.create(
+        Claim(payer_id=uuid4(), number="c-1", amount_cents=100),
+        Author(user_id="test"),
+        WriteOptions(),
+    )
+    await run_service.run_until_queue_empty()
+
+    run = await run_service.get(written.runs[0].id)
+    claim = await claims.get(written.item.id)
+    assert run.status == RunStatus.DONE
+    assert claim is not None and claim.status == ClaimStatus.SUBMITTED
+    await run_service.stop()
+```
+
+---
+
+## Logging
+
+Use the standard `logging`, one logger per module. `serve` configures it with `configure_run_logging()`, so every line written inside a run carries its `run_id` and `handler_class`: do not add them to messages.
+
+```python
+import logging
+
+logger = logging.getLogger(__name__)
+
+logger.info("submitted claim %s to %s", claim.number, payer.portal_code)
+```
+
+---
+
+## Running
+
+```bash
+uv run {{project_name}} serve
+```
+
+Besides the product's routers, the api serves `/runs`: `GET /runs?entity_id=`, `GET /runs/{id}`, `/tree`, `/progress`, `/stream`, `POST /runs/{id}/cancel`, `/retry`. A write body is `{"data": ..., "options": {"delay": ..., "expires_in": ...}, "wait": seconds}`; with `wait` the response comes once the runs it started have finished.
+
+The runtime currently keeps data in memory: it is lost on restart.

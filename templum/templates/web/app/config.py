@@ -5,7 +5,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 if TYPE_CHECKING:
-    from app.setups.base import DependencySetup
+    from templum.runtime.http import DependencySetup
 
 
 class Setup(StrEnum):
@@ -13,10 +13,12 @@ class Setup(StrEnum):
 
 
 class Config(BaseSettings):
-    APP_PORT: int = 8000
     APP_NAME: str = "{{project_name}}"
+    APP_HOST: str = "0.0.0.0"
+    APP_PORT: int = 8000
     APP_AUTH_TOKEN: SecretStr | None = None
     APP_SETUP: Setup = Setup.LOCAL
+    APP_REPLICA_CONCURRENCY: int = 10
 
     model_config = SettingsConfigDict(
         env_file=".env",

@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, call, patch
 
 from typer.testing import CliRunner
 
-from templum.cli import _DEPS, ProjectType, app
+from templum.cli import _EMPTY_DEPS, _WEB_DEPS, _WEB_DEV_DEPS, app
 
 runner = CliRunner()
 
@@ -32,80 +32,24 @@ def _make_side_effect(tmp_path: Path):
     return side_effect
 
 
-# --- api type (default) ---
+# --- empty ---
 
 
-def test_api_creates_scaffold(tmp_path: Path) -> None:
+def test_empty_creates_scaffold(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        result = runner.invoke(app, ["my-project", "--output-dir", str(tmp_path)])
-
-    assert result.exit_code == 0, result.output
-
-    project = tmp_path / "my-project"
-    expected = [
-        "pyproject.toml",
-        "app/__init__.py",
-        "app/main.py",
-        "app/config.py",
-        "app/auth.py",
-        "app/deps.py",
-        "app/setups/__init__.py",
-        "app/setups/base.py",
-        "app/setups/local.py",
-        "Dockerfile",
-        "CLAUDE.md",
-    ]
-    for rel in expected:
-        assert (project / rel).exists(), f"Missing: {rel}"
-
-
-def test_api_renders_project_name(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["my-api", "--output-dir", str(tmp_path)])
-
-    config = (tmp_path / "my-api" / "app" / "config.py").read_text()
-    assert '"my-api"' in config
-
-
-def test_api_calls_uv_add_with_correct_deps(tmp_path: Path) -> None:
-    with patch(
-        "templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)
-    ) as mock_run:
-        runner.invoke(app, ["proj", "--output-dir", str(tmp_path)])
-
-    add_call = next(c for c in mock_run.call_args_list if "add" in c.args[0])
-    assert add_call == call(
-        ["uv", "add", *_DEPS[ProjectType.API]], check=True, cwd=tmp_path / "proj"
-    )
-
-
-def test_api_does_not_add_scripts_entry(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["proj", "--output-dir", str(tmp_path)])
-
-    pyproject = (tmp_path / "proj" / "pyproject.toml").read_text()
-    assert "[project.scripts]" not in pyproject
-
-
-# --- cli type ---
-
-
-def test_cli_creates_scaffold(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        result = runner.invoke(
-            app, ["my-tool", "--output-dir", str(tmp_path), "--type", "cli"]
-        )
+        result = runner.invoke(app, ["empty", "my-tool", "--output-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
 
     project = tmp_path / "my-tool"
     expected = [
         "pyproject.toml",
+        ".gitignore",
         "app/__init__.py",
-        "app/main.py",
         "app/config.py",
-        "app/commands/__init__.py",
-        "app/commands/root.py",
+        "app/cli/__init__.py",
+        "app/cli/main.py",
+        "app/cli/hello.py",
         "CLAUDE.md",
     ]
     for rel in expected:
@@ -114,129 +58,131 @@ def test_cli_creates_scaffold(tmp_path: Path) -> None:
     assert not (project / "Dockerfile").exists()
 
 
-def test_cli_renders_project_name(tmp_path: Path) -> None:
+def test_empty_renders_project_name(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["my-tool", "--output-dir", str(tmp_path), "--type", "cli"])
+        runner.invoke(app, ["empty", "my-tool", "--output-dir", str(tmp_path)])
 
     config = (tmp_path / "my-tool" / "app" / "config.py").read_text()
     assert '"my-tool"' in config
 
 
-def test_cli_renders_project_name_in_claude_md(tmp_path: Path) -> None:
+def test_empty_renders_project_name_in_claude_md(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["my-tool", "--output-dir", str(tmp_path), "--type", "cli"])
+        runner.invoke(app, ["empty", "my-tool", "--output-dir", str(tmp_path)])
 
     claude_md = (tmp_path / "my-tool" / "CLAUDE.md").read_text()
-    assert "my-tool" in claude_md
-    assert "{{project_name}}" not in claude_md
+    assert "uv run my-tool --help" in claude_md
+    assert "{{ project_name }}" not in claude_md
 
 
-def test_cli_calls_uv_add_with_correct_deps(tmp_path: Path) -> None:
+def test_empty_passes_python_version_to_uv_init(tmp_path: Path) -> None:
     with patch(
         "templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)
     ) as mock_run:
-        runner.invoke(app, ["my-tool", "--output-dir", str(tmp_path), "--type", "cli"])
+        runner.invoke(
+            app, ["empty", "my-tool", "--output-dir", str(tmp_path), "--python", "3.12"]
+        )
+
+    init_call = next(c for c in mock_run.call_args_list if "init" in c.args[0])
+    assert init_call.args[0] == [
+        "uv",
+        "init",
+        "--bare",
+        "--no-workspace",
+        "--python",
+        ">=3.12",
+        str(tmp_path / "my-tool"),
+    ]
+
+
+def test_empty_calls_uv_add_with_correct_deps(tmp_path: Path) -> None:
+    with patch(
+        "templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)
+    ) as mock_run:
+        runner.invoke(app, ["empty", "my-tool", "--output-dir", str(tmp_path)])
 
     add_call = next(c for c in mock_run.call_args_list if "add" in c.args[0])
     assert add_call == call(
-        ["uv", "add", *_DEPS[ProjectType.CLI]], check=True, cwd=tmp_path / "my-tool"
+        ["uv", "add", *_EMPTY_DEPS], check=True, cwd=tmp_path / "my-tool"
     )
 
 
-def test_cli_adds_scripts_entry(tmp_path: Path) -> None:
+def test_empty_adds_scripts_entry(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["my-tool", "--output-dir", str(tmp_path), "--type", "cli"])
+        runner.invoke(app, ["empty", "my-tool", "--output-dir", str(tmp_path)])
 
     pyproject = (tmp_path / "my-tool" / "pyproject.toml").read_text()
     assert "[project.scripts]" in pyproject
-    assert 'my-tool = "app.main:main"' in pyproject
+    assert 'my-tool = "app.cli.main:main"' in pyproject
 
 
-# --- hybrid type ---
-
-
-def test_hybrid_creates_scaffold(tmp_path: Path) -> None:
+def test_empty_fails_if_exists(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        result = runner.invoke(
-            app, ["my-svc", "--output-dir", str(tmp_path), "--type", "hybrid"]
-        )
+        runner.invoke(app, ["empty", "proj", "--output-dir", str(tmp_path)])
+        result = runner.invoke(app, ["empty", "proj", "--output-dir", str(tmp_path)])
+
+    assert result.exit_code != 0
+
+
+# --- web ---
+
+
+def test_web_creates_scaffold_with_feature_zone(tmp_path: Path) -> None:
+    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
+        result = runner.invoke(app, ["web", "my-api", "--output-dir", str(tmp_path)])
 
     assert result.exit_code == 0, result.output
 
-    project = tmp_path / "my-svc"
+    project = tmp_path / "my-api"
     expected = [
-        "pyproject.toml",
-        "app/__init__.py",
-        "app/main.py",
+        "app/cli/main.py",
+        "app/cli/serve.py",
         "app/config.py",
-        "app/auth.py",
-        "app/deps.py",
-        "app/setups/__init__.py",
-        "app/setups/base.py",
         "app/setups/local.py",
+        "app/routers.py",
+        "app/domains/__init__.py",
+        "app/clients/__init__.py",
+        "tests/test_app.py",
+        "scripts/check_feature_paths.py",
+        ".github/workflows/checks.yml",
         "Dockerfile",
-        "cli/__init__.py",
-        "cli/main.py",
-        "cli/commands/__init__.py",
-        "cli/commands/root.py",
         "CLAUDE.md",
     ]
     for rel in expected:
         assert (project / rel).exists(), f"Missing: {rel}"
+    # Dependency injection and authentication come from the runtime.
+    for rel in ["app/main.py", "app/deps.py", "app/auth.py", "app/setups/base.py"]:
+        assert not (project / rel).exists(), f"Copied: {rel}"
 
 
-def test_hybrid_renders_project_name(tmp_path: Path) -> None:
+def test_web_renders_project_name(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(
-            app, ["my-svc", "--output-dir", str(tmp_path), "--type", "hybrid"]
-        )
+        runner.invoke(app, ["web", "my-api", "--output-dir", str(tmp_path)])
 
-    config = (tmp_path / "my-svc" / "app" / "config.py").read_text()
-    assert '"my-svc"' in config
-
-
-def test_hybrid_adds_scripts_entry(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(
-            app, ["my-svc", "--output-dir", str(tmp_path), "--type", "hybrid"]
-        )
-
-    pyproject = (tmp_path / "my-svc" / "pyproject.toml").read_text()
-    assert "[project.scripts]" in pyproject
-    assert 'my-svc = "cli.main:main"' in pyproject
-
-
-def test_hybrid_calls_uv_add_with_correct_deps(tmp_path: Path) -> None:
-    with patch(
-        "templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)
-    ) as mock_run:
-        runner.invoke(
-            app, ["my-svc", "--output-dir", str(tmp_path), "--type", "hybrid"]
-        )
-
-    add_call = next(c for c in mock_run.call_args_list if "add" in c.args[0])
-    assert add_call == call(
-        ["uv", "add", *_DEPS[ProjectType.HYBRID]], check=True, cwd=tmp_path / "my-svc"
+    project = tmp_path / "my-api"
+    claude_md = (project / "CLAUDE.md").read_text()
+    assert '"my-api"' in (project / "app" / "config.py").read_text()
+    assert 'CMD ["my-api", "serve"]' in (project / "Dockerfile").read_text()
+    assert "uv run my-api serve" in claude_md
+    assert "{{" not in claude_md
+    assert 'my-api = "app.cli.main:main"' in (project / "pyproject.toml").read_text()
+    assert (
+        'PROJECT_NAME = "my-api"' in (project / "app" / "cli" / "main.py").read_text()
     )
 
 
-def test_hybrid_renders_project_name_in_claude_md(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(
-            app, ["my-svc", "--output-dir", str(tmp_path), "--type", "hybrid"]
-        )
+def test_web_adds_runtime_and_test_deps(tmp_path: Path) -> None:
+    with patch(
+        "templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)
+    ) as mock_run:
+        runner.invoke(app, ["web", "my-api", "--output-dir", str(tmp_path)])
 
-    claude_md = (tmp_path / "my-svc" / "CLAUDE.md").read_text()
-    assert "my-svc" in claude_md
-    assert "{{ project_name }}" not in claude_md
-
-
-# --- shared ---
-
-
-def test_new_fails_if_exists(tmp_path: Path) -> None:
-    with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
-        runner.invoke(app, ["proj", "--output-dir", str(tmp_path)])
-        result = runner.invoke(app, ["proj", "--output-dir", str(tmp_path)])
-
-    assert result.exit_code != 0
+    target = tmp_path / "my-api"
+    assert (
+        call(["uv", "add", *_WEB_DEPS], check=True, cwd=target)
+        in mock_run.call_args_list
+    )
+    assert (
+        call(["uv", "add", "--dev", *_WEB_DEV_DEPS], check=True, cwd=target)
+        in mock_run.call_args_list
+    )

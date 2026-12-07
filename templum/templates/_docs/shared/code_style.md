@@ -26,6 +26,7 @@ Use modern Python typing consistently.
 class Repository[K, V](ABC):
     async def get(self, key: K) -> V | None: ...
 
+
 async def get_entity(entity_id: UUID) -> Entity | None: ...
 ```
 
@@ -50,6 +51,7 @@ Keep pure logic synchronous.
 async def get_entity(self, entity_id: UUID) -> Entity | None:
     return await self._repository.get(entity_id)
 
+
 def _build_not_found_message(self, entity_id: UUID) -> str:
     return f"Entity {entity_id} not found"
 ```
@@ -60,14 +62,7 @@ Do not mark a function `async` only because it is called from async code.
 
 ## Logging
 
-Use `loguru` by default.
-
-```python
-from loguru import logger
-
-logger.info("Background worker started")
-logger.info("Processing entity {}", entity_id)
-```
+The logger is named in the project guide above.
 
 Rules:
 

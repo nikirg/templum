@@ -18,3 +18,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH="/app/.venv/bin:$PATH"
 
 ENTRYPOINT []
+CMD ["{{project_name}}", "serve"]

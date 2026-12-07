@@ -21,7 +21,7 @@ When rules conflict, preserve architectural boundaries first, then type safety, 
 * Services must not keep mutable cross-request state.
 * Public APIs must be typed: explicit argument and return annotations are required.
 * Validate external input (files, env vars, third-party responses) at the boundary before it enters the domain.
-* Build the dependency graph explicitly in `main.py` or a dedicated setup. Do not use service locators or hidden wiring.
+* Build the dependency graph explicitly in a dedicated setup, never in a command. Do not use service locators or hidden wiring.
 
 ### Default
 
@@ -52,24 +52,24 @@ These are project defaults, not universal laws. Deviate only when there is a con
 
 ```
 app/
-├── main.py          # Entry point — root Typer app, registers command groups
 ├── config.py        # Configuration via pydantic-settings
-└── commands/
-    ├── __init__.py
-    └── root.py      # Default command group — add more modules here
+└── cli/
+    ├── main.py      # Entry point — the root Typer app, every command listed
+    └── hello.py     # One command per module
 ```
 
 ### Structure rules
 
-* `main.py` owns the root `typer.Typer()` instance and registers sub-apps via `app.add_typer(...)`.
-* Each command group lives in its own module under `commands/`.
+* `app/cli/main.py` owns the root `typer.Typer()` instance and lists every command: `app.command()(hello)`.
+* Each command is a function in its own module under `app/cli/`.
+* A command only validates its options, turns them into calls of services, and turns errors into messages and exit codes.
 * `config.py` is the only place settings are loaded.
-* Business logic lives in separate service modules, not in command handlers.
+* Business logic lives in separate service modules, not in commands.
 
-### Adding a new command group
+### Adding a new command
 
-1. Create `app/commands/<group>.py` with `app = typer.Typer()` and command functions.
-2. Register it in `main.py`: `app.add_typer(group_app, name="<group>")`.
+1. Create `app/cli/<command>.py` with one function, its options typed with `Annotated[..., typer.Option(...)]`.
+2. List it in `app/cli/main.py`: `app.command()(<command>)`.
 
 ---
 
@@ -87,6 +87,7 @@ Example:
 class ApiConfig(BaseModel):
     BASE_URL: str = "https://api.example.com"
     TIMEOUT: int = 30
+
 
 class Config(BaseSettings):
     APP_NAME: str = "{{ project_name }}"
@@ -107,11 +108,10 @@ class Config(BaseSettings):
 
 ## Checklists
 
-### New command group
+### New command
 
-* Create `app/commands/<group>.py` with `app = typer.Typer()`
-* Add command functions with typed arguments and options
-* Register in `main.py` via `app.add_typer(...)`
+* Create `app/cli/<command>.py` with one function and typed options
+* List it in `app/cli/main.py` via `app.command()(...)`
 * Add command tests using `CliRunner`
 
 ### New service
@@ -120,6 +120,18 @@ class Config(BaseSettings):
 * Receive dependencies via `__init__`, typed as interfaces
 * Raise domain exceptions, not CLI exceptions
 * Add service tests
+
+---
+
+## Logging
+
+Use `loguru`.
+
+```python
+from loguru import logger
+
+logger.info("Processing entity {}", entity_id)
+```
 
 ---
 
@@ -133,5 +145,5 @@ uv run {{ project_name }} hello --name Claude
 During development:
 
 ```bash
-uv run python -m app.main --help
+uv run python -c "from app.cli.main import main; main()" --help
 ```

@@ -1,0 +1,7 @@
+# Template files are linted as the generated project sees them: `app` is its
+# own package and `templum` a dependency.
+extend = "../../pyproject.toml"
+
+[lint.isort]
+known-first-party = ["app"]
+known-third-party = ["templum"]
