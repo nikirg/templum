@@ -3,108 +3,94 @@
 [![PyPI version](https://img.shields.io/pypi/v/templum)](https://pypi.org/project/templum/)
 [![PyPI downloads](https://img.shields.io/pypi/dm/templum)](https://pypi.org/project/templum/)
 
-CLI scaffold generator for FastAPI services and Typer CLI tools with clean layered architecture. Install the package — one command creates a ready project with dependencies.
+Generator of product cores and the runtime they run on. A product core is entities (stored and served over HTTP) and handlers that react to writes of entities; business logic lives only in handlers. The runtime (`import templum`) owns storage, transactions, the run queue, the HTTP api and access checks, so a project holds only what is specific to the product.
+
+The layout is made for an AI agent writing the code and an engineer supervising it: every feature is one of a few kinds of change confined to known paths, and CI flags any change outside them.
 
 Every generated project ships with a `CLAUDE.md` that encodes all architectural rules so Claude Code works within the project's patterns from the first message.
 
 ## Usage
 
 ```bash
-uvx templum my-service
+uvx templum empty my-tool
 ```
 
 Or install globally and use as a persistent command:
 
 ```bash
 uv tool install templum
-templum my-service
+templum empty my-tool
 ```
+
+| Command | Generates |
+|---------|-----------|
+| `templum empty <name>` | CLI-only app |
+| `templum web <name>` | CLI + runtime + api: a product core |
 
 With options:
 
 ```bash
-templum my-service --output-dir ~/projects --python 3.12
-templum my-tool --type cli
+templum empty my-tool --output-dir ~/projects --python 3.12
 ```
 
 | Flag | Default | Description |
 |------|---------|-------------|
 | `--output-dir`, `-o` | `.` | Parent directory for the new project |
 | `--python`, `-p` | `3.13` | Minimum Python version |
-| `--type`, `-t` | `api` | Project type: `api`, `cli`, or `hybrid` |
 
 The command runs:
 1. `uv init --bare` — initializes the project
-2. Copies the scaffold (`app/`, `Dockerfile` for API, `.gitignore`)
-3. Assembles `CLAUDE.md` from Jinja2 templates — type-specific architecture + shared conventions
+2. Copies the scaffold (`app/`, `.gitignore`)
+3. Assembles `CLAUDE.md` from Jinja2 templates — command-specific architecture + shared conventions
 4. `uv add` — installs base dependencies
 
 ## What you get
 
-### API project
+### `web` project
 
 ```
 my-service/
 ├── app/
-│   ├── main.py          # FastAPI app, lifespan, router registration
-│   ├── config.py        # Configuration via pydantic-settings
-│   ├── auth.py          # Bearer token auth factory (do not modify)
-│   ├── deps.py          # DI engine (do not modify)
-│   └── setups/
-│       ├── base.py      # Abstract setup (do not modify)
-│       └── local.py     # Default setup — wire new services here
-├── Dockerfile            # Multi-stage build with uv
-├── CLAUDE.md             # Architectural rules for Claude Code
-└── pyproject.toml        # Created by uv init
+│   ├── cli/                 # framework: main.py lists commands, serve.py starts the setup
+│   ├── config.py            # framework: settings, setup selection
+│   ├── setups/
+│   │   └── local.py         # feature: entity services, clients, handlers registered with services
+│   ├── routers.py           # feature: every router, listed
+│   ├── domains/<entity>/    # feature: entity, schemas, router, access, handlers/
+│   └── clients/<client>/    # feature: adapters to the outside
+├── tests/                   # feature
+├── scripts/check_feature_paths.py   # fails CI on changes outside the feature zone
+├── .github/workflows/checks.yml
+├── Dockerfile
+├── CLAUDE.md                # the kinds of change and their rules
+└── pyproject.toml
 ```
 
-No domains or infrastructure implementations are included — the scaffold defines the shape; you fill it in.
+No domains are included — the scaffold defines the shape; you fill it in.
 
-### CLI project
+### `empty` project
 
 ```
 my-tool/
 ├── app/
-│   ├── main.py          # Entry point — root Typer app, main() entry point
 │   ├── config.py        # Configuration via pydantic-settings
-│   └── commands/
-│       └── root.py      # Default command group — add more modules here
+│   └── cli/
+│       ├── main.py      # Entry point — root Typer app, every command listed
+│       └── hello.py     # One command per module
 ├── CLAUDE.md             # Architectural rules for Claude Code
 └── pyproject.toml        # Created by uv init, includes [project.scripts]
 ```
 
-### Hybrid project
-
-FastAPI server + Typer management CLI sharing the same config and domain services.
-
-```
-my-project/
-├── app/
-│   ├── main.py          # FastAPI app, lifespan, router registration
-│   ├── config.py        # Configuration shared with the CLI
-│   ├── auth.py          # Bearer token auth factory (do not modify)
-│   ├── deps.py          # DI engine (do not modify)
-│   └── setups/
-│       └── local.py     # Default setup — wire new services here
-├── cli/
-│   ├── main.py          # Typer app, imports Config from app.config
-│   └── commands/
-│       └── root.py      # Management command group
-├── Dockerfile            # Multi-stage build with uv
-├── CLAUDE.md             # Architectural rules for Claude Code
-└── pyproject.toml        # Includes [project.scripts] for CLI entry point
-```
-
 ## Running the generated project
 
-### API
+### `web`
 
 ```bash
 cd my-service
-uv run fastapi dev app/main.py
+uv run my-service serve
 ```
 
-Server at `http://localhost:8000`, docs at `/docs`.
+Server at `http://localhost:8000`, docs at `/docs`. Set `APP_AUTH_TOKEN` to require a bearer token.
 
 #### Docker
 
@@ -113,7 +99,7 @@ docker build -t my-service .
 docker run -p 8000:8000 my-service
 ```
 
-### CLI
+### `empty`
 
 ```bash
 cd my-tool
@@ -121,32 +107,36 @@ uv run my-tool --help
 uv run my-tool hello --name Claude
 ```
 
-### Hybrid
-
-```bash
-cd my-project
-uv run fastapi dev app/main.py   # HTTP server
-uv run my-project --help         # management CLI
-uv run my-project status
-```
-
 ## Architecture
 
-### API
+### `web`
 
 ```
-router → service → infrastructure
+write of an entity → runs of the handlers subscribed to it → their writes → …
 ```
 
-Each layer has one job and depends only on the layer below it via abstract interfaces. The full dependency graph is assembled in a single setup file — swapping infrastructure means creating a new setup, not touching any service.
+Products write no services: every entity is read and written through the runtime's `EntityService[Entity]`, and what happens on a write is decided only by its handlers (at most one transactional and one background), registered with the service in the setup:
 
-### CLI
+```python
+claims = EntityService(Repository(Claim, database, run_service))
+payers = EntityService(Repository(Payer, database, run_service))
+claims.register_handlers(
+    transactional_handler=CheckClaim(claims),
+    background_handler=ProcessClaim(claims, payers, payer_portal),
+)
+```
+
+Routers are written explicitly in the product and call entity services; the runtime gives them tools (dependency injection, authentication, request/response models, `RunTracker`, error handlers) and a ready-made `/runs` router. A write (from a router, a handler or a schedule) creates a `Run` for every subscribed handler in the same transaction; the runtime executes runs in the background, or inside the write's transaction for transactional handlers. Clients read runs, their progress steps and streamed chunks through the api, and may wait for the runs their write started.
+
+Batteries (`templum.batteries`) are ready-made parts built on the public runtime API: schedules, file storage (local, S3), users with roles and bearer tokens.
+
+### `empty`
 
 ```
-commands/ → app/main.py → config.py
+app/cli/<command>.py → app/cli/main.py → config.py
 ```
 
-Each command group lives in its own module under `commands/`. Add new groups by creating `commands/<group>.py` and registering them in `main.py`.
+Each command lives in its own module under `app/cli/`. Add one by creating `app/cli/<command>.py` and listing it in `app/cli/main.py`.
 
 The full spec lives in the generated project's `CLAUDE.md`.
 
@@ -156,15 +146,15 @@ The generated `CLAUDE.md` is assembled at scaffold time from composable Markdown
 
 ```
 _docs/
-├── api.md / cli.md      # Type-specific: architecture, principles, structure, checklists
+├── web.md / empty.md    # Command-specific: architecture, principles, structure, checklists
 └── shared/
-    ├── code_style.md    # Naming conventions, type hints, async/sync rules, logging
+    ├── code_style.md    # Naming conventions, type hints, async/sync rules, logging rules
     ├── done.md          # Definition of Done
     ├── tooling.md       # Data model guidance, third-party clients, dependency management
     └── testing.md       # Service tests, infrastructure tests
 ```
 
-Jinja2 templates (`claude_api.md.j2`, `claude_cli.md.j2`) stitch the fragments together in the right order. No content is duplicated — each rule lives in exactly one file.
+Jinja2 templates (`claude_web.md.j2`, `claude_empty.md.j2`) stitch the fragments together in the right order. No content is duplicated — each rule lives in exactly one file.
 
 ## License
 
