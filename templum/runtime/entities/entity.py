@@ -1,0 +1,76 @@
+import re
+from abc import ABC, ABCMeta
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, ClassVar
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field
+from pydantic._internal._model_construction import ModelMetaclass
+
+from templum.runtime.entities.author import Author
+
+
+class EntityMeta(ModelMetaclass, ABCMeta):
+    # Hidden from type checkers: ty keeps checking `Entity.field` against the
+    # declared fields, while at runtime the access yields the field name.
+    if not TYPE_CHECKING:
+
+        def __getattr__(cls, name):
+            if name in cls.__dict__.get("__pydantic_fields__", {}):
+                return name
+            return super().__getattr__(name)
+
+
+_CAPITAL_LETTER_INSIDE = re.compile(r"(?<!^)(?=[A-Z])")
+
+# Filled by `Repository` on every write, never by the caller.
+ENTITY_SYSTEM_FIELDS = frozenset(
+    {"id", "created_at", "updated_at", "created_by", "updated_by"}
+)
+
+
+class Entity(BaseModel, ABC, metaclass=EntityMeta):
+    """Anything ``Repository`` stores: a domain entity or a system entity.
+
+    ``entity_name`` is the class name in snake case unless the class passes
+    ``entity_name=``; it names the entity in runs, tables and the api.
+    """
+
+    entity_name: ClassVar[str]
+    handlers_allowed: ClassVar[bool]
+
+    id: UUID = Field(default_factory=uuid4)
+    created_at: datetime | None = None
+    updated_at: datetime | None = None
+    created_by: Author | None = None
+    updated_by: Author | None = None
+
+    def __init_subclass__(
+        cls, *, entity_name: str | None = None, **kwargs: Any
+    ) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.entity_name = (
+            entity_name or _CAPITAL_LETTER_INSIDE.sub("_", cls.__name__).lower()
+        )
+
+
+class DomainEntity(Entity):
+    """An entity of the product's business; handlers may react to its writes."""
+
+    handlers_allowed: ClassVar[bool] = True
+
+
+class SystemEntity(Entity):
+    """An entity the runtime or a battery keeps for itself (a schedule, a user).
+
+    Handlers may react to its writes only when the class opts in with
+    ``handlers_allowed=True``.
+    """
+
+    handlers_allowed: ClassVar[bool] = False
+
+    def __init_subclass__(
+        cls, *, handlers_allowed: bool = False, **kwargs: Any
+    ) -> None:
+        super().__init_subclass__(**kwargs)
+        cls.handlers_allowed = handlers_allowed

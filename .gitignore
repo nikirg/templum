@@ -178,3 +178,5 @@ cython_debug/
 *.db*
 
 .vscode
+# Local design examples
+examples/

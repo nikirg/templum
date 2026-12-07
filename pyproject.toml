@@ -6,6 +6,7 @@ readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
     "jinja2>=3.1.6",
+    "pydantic>=2.14.4",
     "typer>=0.15.0",
 ]
 
@@ -15,15 +16,29 @@ Repository = "https://github.com/nikirg/templum"
 [project.scripts]
 templum = "templum.cli:main"
 
+[project.optional-dependencies]
+web = [
+    "fastapi>=0.135.1",
+    "uvicorn>=0.41.0",
+]
+
 [dependency-groups]
 dev = [
+    "httpx2>=2.18.1",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "templum[web]",
     "ty>=0.0.24",
 ]
 
 [tool.ty.src]
-exclude = ["templum/templates"]
+exclude = ["templum/templates", "examples"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend-exclude = ["examples"]
 
 [build-system]
 requires = ["hatchling"]
