@@ -15,9 +15,10 @@ _EMPTY_DEPS = [
     "pydantic-settings>=2.13.1",
 ]
 
-# The generated app runs on the templum runtime of the generator's version.
+# The generated app runs on the templum runtime of the generator's minor
+# version: a later minor version may break it.
 _WEB_DEPS = [
-    f"templum[web]>={version('templum')}",
+    f"templum[web]~={version('templum')}",
     "pydantic-settings>=2.13.1",
 ]
 _WEB_DEV_DEPS = [
