@@ -335,7 +335,7 @@ The CLI is how the api is served; `app/api.py` and `app/cli/` belong to the fram
 ### Required
 
 * `app/api.py` declares the api as `TemplumAPI` from `templum.runtime.http`: the setup it builds, the routers (`ROUTERS`) and `fastapi_options`, a dict unpacked into `FastAPI(...)` as it is (`title`, `version`, `docs_url`, ...). The FastAPI app inside is open as `api.fastapi`: middleware, exception handlers and the rest go there, as on any FastAPI app; do not build another one; `lifespan`, `on_startup` and `on_shutdown` belong to `TemplumAPI` and are refused in `fastapi_options`. On startup each server process builds the setup of its own and initializes it; on shutdown it disposes it.
-* `serve` comes from the runtime: `serve_commands("app.api:api")`, one command per server with the options of that server (`serve uvicorn`, `serve gunicorn`, `serve hypercorn`); a server is installed with its extra (`templum[uvicorn]`, ...). Invalid settings end it with exit code `2`, an api that cannot be loaded with `1`.
+* `serve` comes from the runtime: `serve_commands("app.api:api")`, one command per server with the options of that server (`serve uvicorn`, `serve gunicorn`, `serve hypercorn`), its defaults read from the settings: `Config.UVICORN` (a `UvicornConfig` from `templum.runtime.http`, so `UVICORN__PORT` in the env or `.env`), passed as `serve_commands("app.api:api", uvicorn=lambda: Config().UVICORN)`, with a flag winning over it; gunicorn and hypercorn take `GunicornConfig` / `HypercornConfig` the same way; a server is installed with its extra (`templum[uvicorn]`, ...). Invalid settings end it with exit code `2`, an api that cannot be loaded with `1`.
 * Any other command: one per module in `app/cli/`, listed in `app/cli/main.py`; it only validates its options, builds what it needs from `Config` and reports every failure as a clear message and an exit code.
 * No business logic and no wiring in a command: what runs is decided by handlers, what exists by the setup.
 
@@ -426,7 +426,7 @@ logger.info("submitted claim %s to %s", claim.number, payer.portal_code)
 uv run {{project_name}} serve uvicorn --reload
 ```
 
-In production: `serve uvicorn --host 0.0.0.0 --workers 4`, or `serve gunicorn --bind 0.0.0.0:8000 --workers 4`; every worker is a replica that executes runs.
+In production: `UVICORN__HOST=0.0.0.0 UVICORN__WORKERS=4` with `serve uvicorn`, or the flags `serve uvicorn --host 0.0.0.0 --workers 4`; every worker is a replica that executes runs.
 
 Besides the product's routers, the api serves `/runs`: `GET /runs?entity_id=`, `GET /runs/{id}`, `/tree`, `/progress`, `/stream`, `POST /runs/{id}/cancel`, `/retry`. A write body is `{"data": ..., "options": {"delay": ..., "expires_in": ...}, "wait": seconds}`; with `wait` the response comes once the runs it started have finished.
 

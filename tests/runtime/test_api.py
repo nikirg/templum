@@ -16,6 +16,7 @@ from templum.runtime.http import (
     DependencySetup,
     RunTracker,
     TemplumAPI,
+    UvicornConfig,
     serve_commands,
 )
 
@@ -133,6 +134,38 @@ def test_serve_passes_the_api_path_and_options_to_uvicorn(
     [path], options = run.call_args
     assert path == "api_for_tests:api"
     assert options["port"] == 9000 and options["workers"] == 2
+
+
+def test_serve_takes_options_from_the_config_and_flags_win(
+    api_module: ModuleType,
+) -> None:
+    commands = serve_commands(
+        "api_for_tests:api",
+        uvicorn=lambda: UvicornConfig(HOST="0.0.0.0", PORT=9000, WORKERS=3),
+    )
+
+    with patch("uvicorn.run") as run:
+        result = runner.invoke(commands, ["uvicorn", "--port", "9100"])
+
+    assert result.exit_code == 0, result.output
+    _, options = run.call_args
+    assert (options["host"], options["port"], options["workers"]) == (
+        "0.0.0.0",
+        9100,
+        3,
+    )
+
+
+def test_serve_reports_invalid_settings_of_a_server(api_module: ModuleType) -> None:
+    def invalid() -> UvicornConfig:
+        return UvicornConfig.model_validate({"PORT": 0})
+
+    result = runner.invoke(
+        serve_commands("api_for_tests:api", uvicorn=invalid), ["uvicorn"]
+    )
+
+    assert result.exit_code == 2
+    assert "Invalid settings" in result.output
 
 
 def test_serve_refuses_options_out_of_limits(api_module: ModuleType) -> None:

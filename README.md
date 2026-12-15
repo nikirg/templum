@@ -91,7 +91,7 @@ cd my-service
 uv run my-service serve uvicorn --reload
 ```
 
-Server at `http://localhost:8000`, docs at `/docs`. `serve` has a command per server, each with its options: `serve uvicorn`, `serve gunicorn`, `serve hypercorn` (gunicorn and hypercorn need their extra, `templum[gunicorn]`, `templum[hypercorn]`). Set `APP_AUTH_TOKEN` to require a bearer token.
+Server at `http://localhost:8000`, docs at `/docs`. `serve` has a command per server, each with its options, defaults from the settings (`UVICORN__PORT`, `UVICORN__WORKERS`, … through `Config.UVICORN`), a flag winning: `serve uvicorn`, `serve gunicorn`, `serve hypercorn` (gunicorn and hypercorn need their extra, `templum[gunicorn]`, `templum[hypercorn]`). Set `APP_AUTH_TOKEN` to require a bearer token.
 
 #### Docker
 

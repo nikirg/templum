@@ -17,5 +17,7 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 
 ENV PATH="/app/.venv/bin:$PATH"
 
+ENV UVICORN__HOST=0.0.0.0
+
 ENTRYPOINT []
-CMD ["{{project_name}}", "serve", "uvicorn", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["{{project_name}}", "serve", "uvicorn"]

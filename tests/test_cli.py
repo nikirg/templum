@@ -162,10 +162,7 @@ def test_web_renders_project_name(tmp_path: Path) -> None:
     project = tmp_path / "my-api"
     claude_md = (project / "CLAUDE.md").read_text()
     assert '"my-api"' in (project / "app" / "config.py").read_text()
-    assert (
-        'CMD ["my-api", "serve", "uvicorn", "--host", "0.0.0.0", "--port", "8000"]'
-        in (project / "Dockerfile").read_text()
-    )
+    assert 'CMD ["my-api", "serve", "uvicorn"]' in (project / "Dockerfile").read_text()
     assert "uv run my-api serve uvicorn --reload" in claude_md
     assert "{{" not in claude_md
     assert 'my-api = "app.cli.main:main"' in (project / "pyproject.toml").read_text()
