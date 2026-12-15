@@ -14,8 +14,6 @@ class Setup(StrEnum):
 
 class Config(BaseSettings):
     APP_NAME: str = "{{project_name}}"
-    APP_HOST: str = "0.0.0.0"
-    APP_PORT: int = 8000
     APP_AUTH_TOKEN: SecretStr | None = None
     APP_SETUP: Setup = Setup.LOCAL
     APP_REPLICA_CONCURRENCY: int = 10

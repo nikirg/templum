@@ -18,4 +18,4 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 ENV PATH="/app/.venv/bin:$PATH"
 
 ENTRYPOINT []
-CMD ["{{project_name}}", "serve"]
+CMD ["{{project_name}}", "serve", "uvicorn", "--host", "0.0.0.0", "--port", "8000"]

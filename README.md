@@ -51,7 +51,8 @@ The command runs:
 ```
 my-service/
 ├── app/
-│   ├── cli/                 # framework: main.py lists commands, serve.py starts the setup
+│   ├── api.py               # framework: the api, its FastAPI options and middleware
+│   ├── cli/                 # framework: main.py lists commands, `serve` among them
 │   ├── config.py            # framework: settings, setup selection
 │   ├── setups/
 │   │   └── local.py         # feature: entity services, clients, handlers registered with services
@@ -87,10 +88,10 @@ my-tool/
 
 ```bash
 cd my-service
-uv run my-service serve
+uv run my-service serve uvicorn --reload
 ```
 
-Server at `http://localhost:8000`, docs at `/docs`. Set `APP_AUTH_TOKEN` to require a bearer token.
+Server at `http://localhost:8000`, docs at `/docs`. `serve` has a command per server, each with its options: `serve uvicorn`, `serve gunicorn`, `serve hypercorn` (gunicorn and hypercorn need their extra, `templum[gunicorn]`, `templum[hypercorn]`). Set `APP_AUTH_TOKEN` to require a bearer token.
 
 #### Docker
 

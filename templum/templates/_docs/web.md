@@ -35,7 +35,7 @@ Every feature is made of these changes and only these:
 | Wire any of the above               | `app/setups/local.py`, `app/routers.py`        |
 | Test any of the above               | `tests/`                                       |
 
-These paths are the **feature zone**. Everything else (`app/cli/`, `app/config.py`, `pyproject.toml`, CI, Dockerfile) is the **framework zone**. Entity services (`EntityService`), dependency injection (`DependencySetup`, `DependencyInjector`) and authentication (`StaticTokenAuthenticator`, `CurrentPrincipal`) come from `templum.runtime.http`; they are not part of the project.
+These paths are the **feature zone**. Everything else (`app/api.py`, `app/cli/`, `app/config.py`, `pyproject.toml`, CI, Dockerfile) is the **framework zone**. Entity services (`EntityService`), dependency injection (`DependencySetup`, `DependencyInjector`) and authentication (`StaticTokenAuthenticator`, `CurrentPrincipal`) come from `templum.runtime.http`; they are not part of the project.
 
 * Do not change the framework zone as part of a feature. If a feature seems to need it (a new dependency, a new setting, a new kind of code), stop and ask the engineer.
 * CI runs `scripts/check_feature_paths.py`: a pull request that touches the framework zone fails that check and needs an engineer's review.
@@ -47,9 +47,9 @@ These paths are the **feature zone**. Everything else (`app/cli/`, `app/config.p
 
 ```text
 app/
+├── api.py                   # framework: the api, its FastAPI options and middleware (`api.fastapi`)
 ├── cli/
-│   ├── main.py              # framework: the CLI, its commands listed
-│   └── serve.py             # framework: `serve` runs the setup's api
+│   └── main.py              # framework: the CLI, its commands listed (`serve` among them)
 ├── config.py                # framework: settings and setup selection
 ├── setups/
 │   └── local.py             # feature: creates services, clients, registers handlers
@@ -330,12 +330,13 @@ A client is the only way a handler reaches the outside (a payer portal, an LLM, 
 
 ## CLI commands
 
-The CLI is how a setup is started; `app/cli/` belongs to the framework zone, and a new command needs the engineer.
+The CLI is how the api is served; `app/api.py` and `app/cli/` belong to the framework zone, and a change there needs the engineer.
 
 ### Required
 
-* One command per module in `app/cli/`, listed in `app/cli/main.py`.
-* A command only: validates its options (typer types and limits), turns them into the settings of a setup (`Config`), starts the setup with `run_api(config.build_setup, ...)` from `templum.runtime.http` (it builds, initializes and serves the setup, and disposes it at the end), and turns every reason the setup cannot start into a clear message and an exit code (`2` for invalid settings, `1` for `SetupFailed`: a setup that cannot be built or initialized).
+* `app/api.py` declares the api as `TemplumAPI` from `templum.runtime.http`: the setup it builds, the routers (`ROUTERS`) and `fastapi_options`, a dict unpacked into `FastAPI(...)` as it is (`title`, `version`, `docs_url`, ...). The FastAPI app inside is open as `api.fastapi`: middleware, exception handlers and the rest go there, as on any FastAPI app; do not build another one; `lifespan`, `on_startup` and `on_shutdown` belong to `TemplumAPI` and are refused in `fastapi_options`. On startup each server process builds the setup of its own and initializes it; on shutdown it disposes it.
+* `serve` comes from the runtime: `serve_commands("app.api:api")`, one command per server with the options of that server (`serve uvicorn`, `serve gunicorn`, `serve hypercorn`); a server is installed with its extra (`templum[uvicorn]`, ...). Invalid settings end it with exit code `2`, an api that cannot be loaded with `1`.
+* Any other command: one per module in `app/cli/`, listed in `app/cli/main.py`; it only validates its options, builds what it needs from `Config` and reports every failure as a clear message and an exit code.
 * No business logic and no wiring in a command: what runs is decided by handlers, what exists by the setup.
 
 ---
@@ -377,7 +378,7 @@ class LocalSetup(DependencySetup):
 ### Required
 
 * Every handler has tests in `tests/domains/<entity>/test_<handler>.py`: build the entity services on `MemoryDatabase`, register only the handler under test, write the entity through its service, run `await run_service.run_until_queue_empty()`, then check the run (`run_service.get(run_id)`) and the entities it wrote. Cover the outcomes the handler has: done, skipped, failed, rejected.
-* Every router has tests in `tests/domains/<entity>/test_router.py` through `TestClient(create_api(Config(...).build_setup(), ROUTERS))`: request parsing, access (403, hidden as 404), nested paths, status codes. Do not re-test handlers there.
+* Every router has tests in `tests/domains/<entity>/test_router.py` through `TestClient(TemplumAPI(Config(...).build_setup, ROUTERS))`: request parsing, access (403, hidden as 404), nested paths, status codes. Do not re-test handlers there.
 * Use the client fakes, never the real clients.
 * `run_until_queue_empty()` also waits for runs sleeping in `sleep_until` for at most a second (`include_sleeps_up_to`): give handlers that poll a short interval in tests, through their constructor.
 
@@ -407,7 +408,7 @@ async def test_submit_claim_marks_it_submitted() -> None:
 
 ## Logging
 
-Use the standard `logging`, one logger per module. `serve` configures it with `configure_run_logging()`, so every line written inside a run carries its `run_id` and `handler_class`: do not add them to messages.
+Use the standard `logging`, one logger per module. The api configures it with `configure_run_logging()` on startup, so every line written inside a run carries its `run_id` and `handler_class`: do not add them to messages.
 
 ```python
 import logging
@@ -422,8 +423,10 @@ logger.info("submitted claim %s to %s", claim.number, payer.portal_code)
 ## Running
 
 ```bash
-uv run {{project_name}} serve
+uv run {{project_name}} serve uvicorn --reload
 ```
+
+In production: `serve uvicorn --host 0.0.0.0 --workers 4`, or `serve gunicorn --bind 0.0.0.0:8000 --workers 4`; every worker is a replica that executes runs.
 
 Besides the product's routers, the api serves `/runs`: `GET /runs?entity_id=`, `GET /runs/{id}`, `/tree`, `/progress`, `/stream`, `POST /runs/{id}/cancel`, `/retry`. A write body is `{"data": ..., "options": {"delay": ..., "expires_in": ...}, "wait": seconds}`; with `wait` the response comes once the runs it started have finished.
 

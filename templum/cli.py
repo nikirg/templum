@@ -16,9 +16,10 @@ _EMPTY_DEPS = [
 ]
 
 # The generated app runs on the templum runtime of the generator's minor
-# version: a later minor version may break it.
+# version: a later minor version may break it. It is served by uvicorn; another
+# server is another extra (gunicorn, hypercorn).
 _WEB_DEPS = [
-    f"templum[web]~={version('templum')}",
+    f"templum[web,uvicorn]~={version('templum')}",
     "pydantic-settings>=2.13.1",
 ]
 _WEB_DEV_DEPS = [
@@ -92,7 +93,7 @@ def web(
 
     typer.echo(f"\nDone! Project '{name}' created at {target}")
     typer.echo(f"\n  cd {name}")
-    typer.echo(f"  uv run {name} serve")
+    typer.echo(f"  uv run {name} serve uvicorn --reload")
 
 
 def main() -> None:
