@@ -17,8 +17,8 @@ class DependencySetup(ABC):
     A setup creates everything the app runs on: the run service, the entity
     services (registering their handlers), the services routers get
     (``INJECTABLE``, an entity service as ``EntityService[Entity]``), and who
-    the caller is. ``Authenticator`` and ``RunTracker`` are injectable in
-    every setup.
+    the caller is. ``Authenticator``, ``RunTracker`` and ``RunService`` are
+    injectable in every setup.
     """
 
     INJECTABLE: tuple[type, ...] = ()
@@ -41,7 +41,7 @@ class DependencyInjector:
         self._setup = setup
         self._registry: dict[object, object] = {
             t: _find_in_setup(setup, t)
-            for t in (*setup.INJECTABLE, Authenticator, RunTracker)
+            for t in (*setup.INJECTABLE, Authenticator, RunTracker, RunService)
         }
 
     def inject(self, app: FastAPI) -> None:

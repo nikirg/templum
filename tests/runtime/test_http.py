@@ -33,8 +33,8 @@ from templum.runtime.http import (
     EntityResponse,
     EntityWriteResponse,
     RunTracker,
+    TemplumAPI,
     WriteRequest,
-    create_api,
 )
 
 
@@ -245,7 +245,7 @@ class SetupForTests(DependencySetup):
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    api = create_api(SetupForTests(), [payer_router, claim_router])
+    api = TemplumAPI(SetupForTests, [payer_router, claim_router])
     with TestClient(api) as client:
         yield client
 

@@ -1,12 +1,13 @@
 """Tools for the HTTP api of a product.
 
 The runtime does not build entity routes: every router is written in the
-product. These are the pieces routers are made of, and the app around them. Needs the
-``web`` extra (``templum[web]``). Waiting for runs exists only here: an api
-client may wait for the runs its write started, code inside a run cannot.
+product. These are the pieces routers are made of, the api around them and
+the commands that serve it. Needs the ``web`` extra (``templum[web]``) and
+the extra of a server. Waiting for runs exists only here: an api client may
+wait for the runs its write started, code inside a run cannot.
 """
 
-from templum.runtime.http.app import SetupFailed, create_api, run_api
+from templum.runtime.http.api import TemplumAPI
 from templum.runtime.http.authentication import Authenticator, StaticTokenAuthenticator
 from templum.runtime.http.dependencies import (
     CurrentPrincipal,
@@ -23,6 +24,7 @@ from templum.runtime.http.messages import (
 )
 from templum.runtime.http.run_routes import run_router
 from templum.runtime.http.run_tracker import RunTracker
+from templum.runtime.http.serving import serve_commands
 
 __all__ = [
     "Authenticator",
@@ -34,11 +36,10 @@ __all__ = [
     "EntityResponse",
     "EntityWriteResponse",
     "RunTracker",
-    "SetupFailed",
     "StaticTokenAuthenticator",
+    "TemplumAPI",
     "WriteRequest",
-    "create_api",
     "install_error_handlers",
-    "run_api",
     "run_router",
+    "serve_commands",
 ]

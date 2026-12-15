@@ -19,7 +19,16 @@ templum = "templum.cli:main"
 [project.optional-dependencies]
 web = [
     "fastapi>=0.135.1",
+]
+uvicorn = [
     "uvicorn>=0.41.0",
+]
+gunicorn = [
+    "gunicorn>=23.0.0",
+    "uvicorn-worker>=0.3.0",
+]
+hypercorn = [
+    "hypercorn>=0.17.3",
 ]
 
 [dependency-groups]
@@ -27,7 +36,7 @@ dev = [
     "httpx2>=2.18.1",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
-    "templum[web]",
+    "templum[web,uvicorn,gunicorn,hypercorn]",
     "ty>=0.0.24",
 ]
 
