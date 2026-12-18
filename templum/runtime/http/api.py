@@ -8,6 +8,7 @@ from starlette.types import Receive, Scope, Send
 from templum.runtime.http.dependencies import DependencyInjector, DependencySetup
 from templum.runtime.http.errors import install_error_handlers
 from templum.runtime.http.run_routes import run_router
+from templum.runtime.runs.access import RunAccessPolicy
 from templum.runtime.runs.metrics import configure_run_logging
 
 # Starlette takes either a lifespan or startup and shutdown handlers.
@@ -24,6 +25,9 @@ class TemplumAPI:
     it and executes the handlers registered with its services, at most
     ``replica_concurrency`` runs at a time; on shutdown it stops and disposes
     it. So every worker of a server has a setup of its own.
+
+    ``run_access`` decides who reaches which runs through ``/runs``; by
+    default a caller reaches only the runs started by their own writes.
     """
 
     def __init__(
@@ -32,6 +36,7 @@ class TemplumAPI:
         routers: Sequence[APIRouter],
         *,
         replica_concurrency: int = 10,
+        run_access: RunAccessPolicy | None = None,
         fastapi_options: dict[str, Any] | None = None,
     ) -> None:
         """``fastapi_options`` go to ``FastAPI(...)`` as they are (``title``,
@@ -60,6 +65,7 @@ class TemplumAPI:
                 await setup.dispose()
 
         self.fastapi = FastAPI(lifespan=lifespan, **fastapi_options)
+        self.fastapi.state.run_access = run_access or RunAccessPolicy()
         install_error_handlers(self.fastapi)
         self.fastapi.include_router(run_router)
         for router in routers:

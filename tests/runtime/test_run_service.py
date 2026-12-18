@@ -183,6 +183,21 @@ async def test_update_starts_only_handlers_of_changed_fields(
     assert [run.changed_fields for run in status_changed.runs] == [["status"]]
 
 
+@pytest.mark.asyncio
+async def test_origin_of_a_run_is_the_write_that_started_its_tree(
+    run_service: RunService, claims: Repository[Claim]
+) -> None:
+    run_service.register_handlers([CheckClaim(claims), WatchStatus()])
+    [check] = (await claims.create(Claim(number="c-1"), USER)).runs
+    await run_service.run_until_queue_empty()
+
+    [_, watch] = await run_service.get_tree(check.id)
+
+    assert watch.author.run_id == check.id
+    assert await run_service.get_origin(watch) == USER
+    assert await run_service.get_origin(check) == USER
+
+
 class WriteSeen(BaseModel):
     operation: WriteOperation
     changed_fields: list[str]
