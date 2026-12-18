@@ -293,7 +293,7 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 
 | From                    | What                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, errors |
+| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, errors |
 | `templum.runtime.http`  | `TemplumAPI`, `serve_commands`, `UvicornConfig`…, `DependencySetup`, `DependencyInjector`, `CurrentPrincipal`, `WriteRequest`, `EntityResponse`, `RunTracker` |
 | `templum.batteries`     | schedules (`Schedule`, `Cron`), file storage (local, S3), users with roles and bearer tokens |
 

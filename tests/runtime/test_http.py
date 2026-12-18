@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from templum import (
     AccessDenied,
     AccessPolicy,
+    Author,
     DomainEntity,
     EntityHandler,
     EntityNotFound,
@@ -19,6 +20,8 @@ from templum import (
     MemoryRunOutputStore,
     Principal,
     Repository,
+    Run,
+    RunAccessPolicy,
     RunContext,
     RunService,
     TransactionalEntityHandler,
@@ -216,6 +219,7 @@ async def update_claim(
 
 ANN = {"x-user": "ann"}
 BOB = {"x-user": "bob"}
+ENG = {"x-user": "eng"}
 
 
 class SetupForTests(DependencySetup):
@@ -328,12 +332,54 @@ def test_runs_router(client: TestClient) -> None:
     progress = client.get(f"/runs/{run_id}/progress", headers=ANN).json()
     retried = client.post(f"/runs/{run_id}/retry", headers=ANN)
     cancelled = client.post(f"/runs/{run_id}/cancel", headers=ANN)
-    metrics = client.get("/runs/metrics", headers=ANN).json()
 
     assert [run["id"] for run in listed["items"]] == [run_id]
     assert tree["finished"] is True
     assert [step["status"] for step in progress["items"]] == ["running", "done"]
     assert retried.status_code == 409
     assert cancelled.json()["status"] == "done"
-    assert metrics["queued"] == 0
+    assert client.get("/runs/metrics", headers=ANN).status_code == 403
     assert client.get(f"/runs/{payer_id}", headers=ANN).status_code == 404
+
+
+def test_runs_of_another_user_are_missing(client: TestClient) -> None:
+    written = post_claim(client, create_payer_of_ann(client))
+    run_id = written["runs"][0]["id"]
+
+    listed = client.get(
+        "/runs", params={"entity_id": written["item"]["id"]}, headers=BOB
+    ).json()
+
+    assert listed["items"] == []
+    for path in ("", "/tree", "/progress", "/stream"):
+        assert client.get(f"/runs/{run_id}{path}", headers=BOB).status_code == 404
+    for action in ("cancel", "retry"):
+        assert client.post(f"/runs/{run_id}/{action}", headers=BOB).status_code == 404
+
+
+class EngineerRunAccess(RunAccessPolicy):
+    def can_read(self, principal: Principal, run: Run, origin: Author) -> bool:
+        return principal.user_id == "eng" or super().can_read(principal, run, origin)
+
+    def can_cancel(self, principal: Principal, run: Run, origin: Author) -> bool:
+        return super().can_read(principal, run, origin)
+
+    def can_read_metrics(self, principal: Principal) -> bool:
+        return principal.user_id == "eng"
+
+
+def test_run_access_policy_of_the_api() -> None:
+    api = TemplumAPI(
+        SetupForTests, [payer_router, claim_router], run_access=EngineerRunAccess()
+    )
+    with TestClient(api) as client:
+        written = post_claim(client, create_payer_of_ann(client))
+        run_id = written["runs"][0]["id"]
+
+        read = client.get(f"/runs/{run_id}", headers=ENG)
+        cancelled = client.post(f"/runs/{run_id}/cancel", headers=ENG)
+        metrics = client.get("/runs/metrics", headers=ENG)
+
+    assert read.json()["id"] == run_id
+    assert cancelled.status_code == 403
+    assert metrics.json()["queued"] == 0

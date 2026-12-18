@@ -17,6 +17,7 @@ from templum.runtime.handlers.handler import (
     StreamingEntityHandler,
     TransactionalEntityHandler,
 )
+from templum.runtime.runs.access import RunAccessPolicy
 from templum.runtime.runs.errors import (
     RunCancelled,
     RunNotFound,
@@ -68,6 +69,7 @@ __all__ = [
     "QueueMetrics",
     "Repository",
     "Run",
+    "RunAccessPolicy",
     "RunCancelled",
     "RunContext",
     "RunLogFilter",
