@@ -428,6 +428,6 @@ uv run {{project_name}} serve uvicorn --reload
 
 In production: `UVICORN__HOST=0.0.0.0 UVICORN__WORKERS=4` with `serve uvicorn`, or the flags `serve uvicorn --host 0.0.0.0 --workers 4`; every worker is a replica that executes runs.
 
-Besides the product's routers, the api serves `/runs`: `GET /runs?entity_id=`, `GET /runs/{id}`, `/tree`, `/progress`, `/stream`, `POST /runs/{id}/cancel`, `/retry`. A write body is `{"data": ..., "options": {"delay": ..., "expires_in": ...}, "wait": seconds}`; with `wait` the response comes once the runs it started have finished.
+Besides the product's routers, the api serves `/runs`: `GET /runs?entity_id=`, `GET /runs/{id}`, `/tree`, `/progress`, `/stream`, `POST /runs/{id}/cancel`, `/retry`. A caller reaches only the runs that trace back to a write of their own (a run the caller may not read is answered as missing, queue metrics are refused); to let more through, for example an engineer who reads and retries anyone's runs, subclass `RunAccessPolicy` and pass it to `TemplumAPI(..., run_access=...)` in `app/api.py`. A write body is `{"data": ..., "options": {"delay": ..., "expires_in": ...}, "wait": seconds}`; with `wait` the response comes once the runs it started have finished.
 
 The runtime currently keeps data in memory: it is lost on restart.

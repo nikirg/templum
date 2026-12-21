@@ -625,6 +625,13 @@ class RunService:
             raise RunNotFound(run_id)
         return Run.model_validate(row)
 
+    async def get_origin(self, run: Run) -> Author:
+        """Who made the write that started the tree of runs ``run`` belongs
+        to: a user or a trigger."""
+        while run.author.run_id is not None:
+            run = await self.get(run.author.run_id)
+        return run.author
+
     async def get_tree(self, run_id: UUID) -> list[Run]:
         """The run and every run caused by its writes, transitively."""
         tree = [await self.get(run_id)]
