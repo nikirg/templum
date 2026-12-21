@@ -293,11 +293,20 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 
 | From                    | What                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, errors |
+| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, `BaseWriteHook`, `BaseRunObserver`, errors |
 | `templum.runtime.http`  | `TemplumAPI`, `serve_commands`, `UvicornConfig`…, `DependencySetup`, `DependencyInjector`, `CurrentPrincipal`, `WriteRequest`, `EntityResponse`, `RunTracker` |
-| `templum.batteries`     | schedules (`Schedule`, `Cron`), file storage (local, S3), users with roles and bearer tokens |
+| `templum.batteries.scheduling` | `Schedule`, `Cron`, handlers `CheckSchedulePayload`, `RunSchedule`                |
+| `templum.batteries.files`      | `BaseFileStorage`, `LocalFileStorage`, `S3FileStorage`                                |
+| `templum.batteries.users`      | `User`, `ApiToken`, `UserService`, `RoleAccessPolicy`; `BearerTokenAuthenticator`, `login_router` in its `authentication`, `router` modules (list `UserService` in `INJECTABLE`) |
+| `templum.batteries.key_value`  | `BaseKeyValueStore`, `MemoryKeyValueStore`, `RedisKeyValueStore` (extra `templum[redis]`), `KeyValueRunOutputStore` |
+| `templum.batteries.health`     | `health_router` (`/health/live`, `/health/ready`), `HealthChecks`, `DatabaseHealthCheck`, `KeyValueHealthCheck` |
+| `templum.batteries.observability` | `RunTracer`, `RunMetrics`, `QueueGauges` over OpenTelemetry (extra `templum[opentelemetry]`) |
+| `templum.batteries.jwt`        | `JwtAuthenticator`, `JwtConfig`: tokens of an identity provider checked by its JWKS (extra `templum[jwt]`) |
+| `templum.batteries.email`      | `BaseEmailSender`, `EmailMessage`, `SmtpEmailSender`, `FakeEmailSender`                 |
+| `templum.batteries.webhooks`   | subscriptions to writes of entities, signed POSTs (Standard Webhooks) with retries, ready-made `webhook_router` (extra `templum[webhooks]`) |
+| `templum.batteries.postgres`   | `PostgresDatabase`, `PostgresRunOutputStore`, `PostgresConfig` (extra `templum[postgres]`) |
 
-Storage is in memory for now: data is lost on restart.
+The generated setup keeps data in memory: it is lost on restart. To keep it, use the Postgres battery in the setup: `PostgresDatabase(config.POSTGRES)` and `PostgresRunOutputStore(database)`, connected in the setup's `init` and closed in its `dispose`.
 
 ## `empty` projects
 

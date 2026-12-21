@@ -1,22 +1,13 @@
 import secrets
-from abc import ABC, abstractmethod
 
 from fastapi import HTTPException, Request, status
 from pydantic import SecretStr
 
 from templum.runtime.entities.access import Principal
+from templum.runtime.http.authentication.base import BaseAuthenticator
 
 
-class Authenticator(ABC):
-    """Turns a request into its caller."""
-
-    @abstractmethod
-    async def authenticate(self, request: Request) -> Principal:
-        """Raise ``fastapi.HTTPException(401)`` when the request carries no
-        valid credentials."""
-
-
-class StaticTokenAuthenticator(Authenticator):
+class StaticTokenAuthenticator(BaseAuthenticator):
     """One bearer token for the whole api; without a token every request is
     let in as the local user."""
 

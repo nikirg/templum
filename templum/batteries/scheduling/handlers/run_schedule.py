@@ -3,77 +3,15 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from pydantic import ValidationError, field_validator
-
 from templum.batteries.scheduling.cron import Cron
+from templum.batteries.scheduling.entity import Schedule
 from templum.runtime.clock import utc_now
 from templum.runtime.entities.author import Author
-from templum.runtime.entities.entity import SystemEntity
-from templum.runtime.entities.errors import WriteRejected
 from templum.runtime.entities.service import EntityService
-from templum.runtime.entities.writes import WriteOptions
 from templum.runtime.handlers.context import RunContext
-from templum.runtime.handlers.handler import EntityHandler, TransactionalEntityHandler
+from templum.runtime.handlers.handler import EntityHandler
 
 logger = logging.getLogger("templum.scheduling")
-
-
-class Schedule(SystemEntity, handlers_allowed=True):
-    """Creates one ``target_entity`` from ``payload`` on every slot of
-    ``cron`` (on the wall clock of ``timezone``), with ``options`` as the
-    write options. Missed slots collapse into the latest one; ``last_slot``
-    is the last slot that created an entity.
-
-    A schedule has no code: what happens on a slot is the handlers of the
-    created entity. Parameters that depend on time must be relative to the
-    entity's creation (``as_of`` empty → the creation date).
-    """
-
-    target_entity: str
-    payload: dict[str, Any]
-    cron: str
-    timezone: str = "UTC"
-    enabled: bool = True
-    options: WriteOptions = WriteOptions()
-    last_slot: datetime | None = None
-
-    @field_validator("cron")
-    @classmethod
-    def _check_cron(cls, cron: str) -> str:
-        Cron.parse(cron)
-        return cron
-
-    @field_validator("timezone")
-    @classmethod
-    def _check_timezone(cls, timezone: str) -> str:
-        ZoneInfo(timezone)
-        return timezone
-
-
-class CheckSchedulePayload(
-    TransactionalEntityHandler[Schedule, None],
-    on_created=True,
-    on_updated=(Schedule.target_entity, Schedule.payload),
-):
-    """Rejects a schedule whose payload would not make a valid target entity,
-    so a broken schedule is refused at the write, not on its slot."""
-
-    def __init__(self, targets: list[EntityService[Any]]) -> None:
-        self.targets = {target.entity_name: target for target in targets}
-
-    async def run(self, entity_snapshot: Schedule, context: RunContext) -> None:
-        target = self.targets.get(entity_snapshot.target_entity)
-        if target is None:
-            raise WriteRejected(
-                f"{entity_snapshot.target_entity} cannot be scheduled; "
-                f"schedulable: {', '.join(sorted(self.targets))}"
-            )
-        try:
-            target.entity_type.model_validate(entity_snapshot.payload)
-        except ValidationError as error:
-            raise WriteRejected(
-                f"the payload is not a valid {target.entity_name}: {error}"
-            )
 
 
 class RunSchedule(

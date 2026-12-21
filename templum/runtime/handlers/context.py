@@ -16,7 +16,7 @@ class Progress(ABC):
     A step opened inside another step's ``with`` becomes its child. Leaving the
     ``with`` marks the step ``done``; an exception marks it ``failed`` and
     propagates. ``step`` only records the change in memory and never waits: a
-    background worker appends the collected changes to ``RunOutputStore`` in
+    background worker appends the collected changes to ``BaseRunOutputStore`` in
     batches.
     Progress is for display: the result is what ``run`` returns.
     """

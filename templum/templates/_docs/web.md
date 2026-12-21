@@ -65,6 +65,8 @@ app/
 └── clients/
     └── <client>/
         ├── base.py          # the interface handlers depend on
+        ├── errors.py        # the one error the client raises
+        ├── config.py        # its settings model
         ├── <backend>.py     # the real implementation
         └── fake.py          # the fake for tests
 tests/
@@ -318,13 +320,91 @@ class SubmitClaim(EntityHandler[Claim, ClaimSubmitted], on_created=True):
 
 ## Clients
 
-A client is the only way a handler reaches the outside (a payer portal, an LLM, email).
+A client is the only way a handler reaches the outside (a payer portal, an LLM, email). Before writing one, check the batteries (below): email is already there.
+
+```text
+app/clients/payer_portal/
+├── base.py      # PayerPortal (ABC) and the models it returns; handlers depend on it
+├── errors.py    # PayerPortalFailure: the only error the client raises
+├── config.py    # PayerPortalConfig: url, credentials, timeout
+├── http.py      # HttpPayerPortal: the real implementation
+└── fake.py      # FakePayerPortal: in memory, for tests
+```
 
 ### Required
 
-* `base.py` holds the interface (an ABC) with typed models; handlers depend on it.
-* The real implementation validates responses at the boundary and turns them into those models.
-* `fake.py` holds an in-memory implementation used by tests.
+* `base.py` holds the interface (an ABC) with typed models; handlers depend on it, never on the implementation.
+* HTTP goes through `niquests` (an official SDK when one fits); never `httpx`, `requests` or `aiohttp`.
+* One `niquests.AsyncSession` per client, created in its constructor and closed in `close()`, which the setup calls in `dispose`.
+* Every request has the timeout from the client's config.
+* The client raises only its own error: `niquests.RequestException`, a bad status and a response that does not parse all become `PayerPortalFailure`.
+* Responses are validated at the boundary by private models (`_ClaimStatusReply`) and turned into the models of `base.py`; raw dicts never leave the client.
+* No business logic and no retries: deciding what a failure means and whether to try again is the handler's job.
+* `fake.py` holds an in-memory implementation used by tests, with the same behaviour on the cases tests need (a missing claim, a failure).
+* The config is a `BaseModel` in `config.py`; nesting it in `app/config.py` is a new setting, so ask the engineer.
+
+```python
+# app/clients/payer_portal/http.py
+import niquests
+from pydantic import BaseModel, ValidationError
+
+from app.clients.payer_portal.base import ClaimStatus, PayerPortal
+from app.clients.payer_portal.config import PayerPortalConfig
+from app.clients.payer_portal.errors import PayerPortalFailure
+
+
+class _ClaimStatusReply(BaseModel):
+    claimNumber: str
+    state: str
+    paidAmountCents: int | None = None
+
+
+class HttpPayerPortal(PayerPortal):
+    def __init__(self, config: PayerPortalConfig) -> None:
+        self._config = config
+        self._session = niquests.AsyncSession()
+        self._session.headers["authorization"] = (
+            f"Bearer {config.TOKEN.get_secret_value()}"
+        )
+
+    async def close(self) -> None:
+        await self._session.close()
+
+    async def claim_status(self, claim_number: str) -> ClaimStatus:
+        try:
+            response = await self._session.get(
+                f"{self._config.URL}/claims/{claim_number}",
+                timeout=self._config.TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            reply = _ClaimStatusReply.model_validate_json(response.content or b"")
+        except (niquests.RequestException, ValidationError) as error:
+            raise PayerPortalFailure(f"claim {claim_number}: {error}") from error
+        return ClaimStatus(
+            number=reply.claimNumber,
+            paid=reply.state == "PAID",
+            paid_amount_cents=reply.paidAmountCents,
+        )
+```
+
+---
+
+## Batteries
+
+Ready-made parts in `templum.batteries`. Use them instead of writing the same thing; wiring them into the setup or settings is a framework change, so ask the engineer when one is missing.
+
+| Battery                          | What                                                                                     |
+| -------------------------------- | ---------------------------------------------------------------------------------------- |
+| `templum.batteries.email`        | `BaseEmailSender`, `EmailMessage`, `SmtpEmailSender`, `FakeEmailSender` for tests          |
+| `templum.batteries.files`        | `BaseFileStorage`: `LocalFileStorage`, `S3FileStorage`                                     |
+| `templum.batteries.key_value`    | `BaseKeyValueStore`: `MemoryKeyValueStore`, `RedisKeyValueStore`                           |
+| `templum.batteries.scheduling`   | `Schedule`: creates an entity on every cron slot                                           |
+| `templum.batteries.users`        | users with passwords and roles, `RoleAccessPolicy`, `login_router`                         |
+| `templum.batteries.jwt`          | `JwtAuthenticator`: callers signed in with an identity provider (Keycloak, Auth0, ...)     |
+| `templum.batteries.webhooks`     | subscriptions of outside systems to writes, signed POSTs with retries, `webhook_router`    |
+| `templum.batteries.postgres`     | `PostgresDatabase`, `PostgresRunOutputStore`                                               |
+| `templum.batteries.health`       | `health_router`: `/health/live`, `/health/ready`                                           |
+| `templum.batteries.observability`| `RunTracer`, `RunMetrics`, `QueueGauges` over OpenTelemetry                                |
 
 ---
 
@@ -361,12 +441,15 @@ class LocalSetup(DependencySetup):
         self.claim_service = EntityService(
             Repository(Claim, database, self.run_service)
         )
-        payer_portal = HttpPayerPortal()
+        self.payer_portal = HttpPayerPortal(config.PAYER_PORTAL)
 
         self.claim_service.register_handlers(
             transactional_handler=CheckClaim(self.claim_service),
-            background_handler=SubmitClaim(self.claim_service, payer_portal),
+            background_handler=SubmitClaim(self.claim_service, self.payer_portal),
         )
+
+    async def dispose(self) -> None:
+        await self.payer_portal.close()
 ```
 
 `app/routers.py` lists every router: `ROUTERS = [payer_router, claim_router]`. A service, handler or router that is not created, registered or listed does not exist.

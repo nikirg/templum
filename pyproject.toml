@@ -30,13 +30,31 @@ gunicorn = [
 hypercorn = [
     "hypercorn>=0.17.3",
 ]
+postgres = [
+    "asyncpg>=0.32.0",
+    "llmcast>=0.3.0",
+]
+redis = [
+    "redis>=5.2.0",
+]
+opentelemetry = [
+    "opentelemetry-api>=1.30.0",
+]
+jwt = [
+    "niquests>=3.14.0",
+    "pyjwt[crypto]>=2.10.0",
+]
+webhooks = [
+    "niquests>=3.14.0",
+]
 
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
+    "opentelemetry-sdk>=1.30.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
-    "templum[web,uvicorn,gunicorn,hypercorn]",
+    "templum[web,uvicorn,gunicorn,hypercorn,postgres,redis,opentelemetry,jwt,webhooks]",
     "ty>=0.0.24",
 ]
 

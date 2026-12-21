@@ -12,7 +12,7 @@ from typer.testing import CliRunner
 
 from templum import MemoryDatabase, MemoryRunOutputStore, Principal, RunService
 from templum.runtime.http import (
-    Authenticator,
+    BaseAuthenticator,
     DependencySetup,
     RunTracker,
     TemplumAPI,
@@ -21,7 +21,7 @@ from templum.runtime.http import (
 )
 
 
-class AnyCaller(Authenticator):
+class AnyCaller(BaseAuthenticator):
     async def authenticate(self, request: Request) -> Principal:
         return Principal(user_id="test")
 

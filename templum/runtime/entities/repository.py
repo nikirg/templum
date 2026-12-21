@@ -10,7 +10,7 @@ from templum.runtime.entities.errors import EntityBusy, EntityNotFound
 from templum.runtime.entities.writes import WriteOptions, WriteResult
 from templum.runtime.runs.run import WriteOperation
 from templum.runtime.runs.service import RunService
-from templum.runtime.storage.database import Database, Transaction
+from templum.runtime.storage.base import BaseDatabase, BaseTransaction
 
 
 class Repository[TEntity: Entity]:
@@ -24,7 +24,10 @@ class Repository[TEntity: Entity]:
     """
 
     def __init__(
-        self, entity_type: type[TEntity], database: Database, run_service: RunService
+        self,
+        entity_type: type[TEntity],
+        database: BaseDatabase,
+        run_service: RunService,
     ) -> None:
         self.entity_type = entity_type
         self._database = database
@@ -34,7 +37,7 @@ class Repository[TEntity: Entity]:
     def entity_name(self) -> str:
         return self.entity_type.entity_name
 
-    def transaction(self) -> AbstractAsyncContextManager[Transaction]:
+    def transaction(self) -> AbstractAsyncContextManager[BaseTransaction]:
         """Join the current transaction or open one: writes inside commit or
         roll back together, across repositories of the same database."""
         return self._database.transaction()

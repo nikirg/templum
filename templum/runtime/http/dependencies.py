@@ -6,7 +6,7 @@ from fastapi import Depends, FastAPI, Request
 
 from templum.runtime.entities.access import Principal
 from templum.runtime.entities.service import EntityService
-from templum.runtime.http.authentication import Authenticator
+from templum.runtime.http.authentication.base import BaseAuthenticator
 from templum.runtime.http.run_tracker import RunTracker
 from templum.runtime.runs.service import RunService
 
@@ -17,7 +17,7 @@ class DependencySetup(ABC):
     A setup creates everything the app runs on: the run service, the entity
     services (registering their handlers), the services routers get
     (``INJECTABLE``, an entity service as ``EntityService[Entity]``), and who
-    the caller is. ``Authenticator``, ``RunTracker`` and ``RunService`` are
+    the caller is. ``BaseAuthenticator``, ``RunTracker`` and ``RunService`` are
     injectable in every setup.
     """
 
@@ -25,7 +25,7 @@ class DependencySetup(ABC):
 
     run_service: RunService
     run_tracker: RunTracker
-    authenticator: Authenticator
+    authenticator: BaseAuthenticator
 
     async def init(self) -> None:
         pass
@@ -41,7 +41,7 @@ class DependencyInjector:
         self._setup = setup
         self._registry: dict[object, object] = {
             t: _find_in_setup(setup, t)
-            for t in (*setup.INJECTABLE, Authenticator, RunTracker, RunService)
+            for t in (*setup.INJECTABLE, BaseAuthenticator, RunTracker, RunService)
         }
 
     def inject(self, app: FastAPI) -> None:
@@ -91,11 +91,11 @@ def _find_in_setup(setup: DependencySetup, service_type: type) -> object:
 async def current_principal(
     request: Request,
     authenticator: Annotated[
-        Authenticator, Depends(DependencyInjector.provide(Authenticator))
+        BaseAuthenticator, Depends(DependencyInjector.provide(BaseAuthenticator))
     ],
 ) -> Principal:
     return await authenticator.authenticate(request)
 
 
 CurrentPrincipal = Annotated[Principal, Depends(current_principal)]
-"""The caller of the request, as the setup's ``Authenticator`` sees it."""
+"""The caller of the request, as the setup's ``BaseAuthenticator`` sees it."""

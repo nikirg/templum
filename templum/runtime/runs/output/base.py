@@ -36,7 +36,7 @@ class RunOutputPage[TItem](BaseModel):
     next: int
 
 
-class RunOutputStore(ABC):
+class BaseRunOutputStore(ABC):
     """Append-only logs of a run's progress steps and stream chunks.
 
     Kept apart from ``Run``: handlers write here as often as they like, so the

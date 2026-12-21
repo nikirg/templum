@@ -11,7 +11,11 @@ from pydantic import BaseModel
 
 from templum.runtime.entities.author import Author
 from templum.runtime.handlers.context import Progress, RunContext
-from templum.runtime.runs.output import ProgressStep, ProgressStepStatus, RunOutputStore
+from templum.runtime.runs.output.base import (
+    BaseRunOutputStore,
+    ProgressStep,
+    ProgressStepStatus,
+)
 from templum.runtime.runs.run import Run
 
 logger = logging.getLogger("templum.runs")
@@ -19,10 +23,10 @@ logger = logging.getLogger("templum.runs")
 
 class RunOutputBuffer:
     """Collects a run's progress steps and stream chunks in memory and appends
-    them to ``RunOutputStore`` in batches, from a background task."""
+    them to ``BaseRunOutputStore`` in batches, from a background task."""
 
     def __init__(
-        self, run_id: UUID, output_store: RunOutputStore, flush_interval: timedelta
+        self, run_id: UUID, output_store: BaseRunOutputStore, flush_interval: timedelta
     ) -> None:
         self._run_id = run_id
         self._output_store = output_store

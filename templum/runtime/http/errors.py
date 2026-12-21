@@ -11,6 +11,7 @@ from templum.runtime.entities.errors import (
     WriteRejected,
 )
 from templum.runtime.runs.errors import RunNotFound, RunNotRetryable
+from templum.runtime.storage.errors import TransactionConflict
 
 _ERROR_STATUS_CODES: dict[type[Exception], int] = {
     AccessDenied: status.HTTP_403_FORBIDDEN,
@@ -18,6 +19,7 @@ _ERROR_STATUS_CODES: dict[type[Exception], int] = {
     RunNotFound: status.HTTP_404_NOT_FOUND,
     EntityBusy: status.HTTP_409_CONFLICT,
     RunNotRetryable: status.HTTP_409_CONFLICT,
+    TransactionConflict: status.HTTP_409_CONFLICT,
     WriteRejected: status.HTTP_422_UNPROCESSABLE_CONTENT,
 }
 

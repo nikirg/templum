@@ -2,12 +2,9 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
-from datetime import timedelta
 from typing import Any
-from uuid import UUID
 
-from templum.runtime.runs.output import ProgressStep, RunOutputPage, RunOutputStore
-from templum.runtime.storage.database import Database, Row, Transaction
+from templum.runtime.storage.base import BaseDatabase, BaseTransaction, Row
 
 _MISSING = object()
 
@@ -21,7 +18,7 @@ def _value_at(row: Row, path: str) -> Any:
     return value
 
 
-class MemoryDatabase(Database):
+class MemoryDatabase(BaseDatabase):
     """A database in the process memory, for tests and local runs.
 
     Transactions run one at a time (a single lock), so every transaction is
@@ -33,12 +30,12 @@ class MemoryDatabase(Database):
         self._tables: defaultdict[str, dict[str, Row]] = defaultdict(dict)
         self._lock = asyncio.Lock()
 
-    async def _begin(self) -> Transaction:
+    async def _begin(self) -> BaseTransaction:
         await self._lock.acquire()
         return MemoryTransaction(self._tables, self._lock)
 
 
-class MemoryTransaction(Transaction):
+class MemoryTransaction(BaseTransaction):
     """Collects the changes and applies them to the tables on commit."""
 
     def __init__(
@@ -106,52 +103,3 @@ class MemoryTransaction(Transaction):
 
     async def rollback(self) -> None:
         self._lock.release()
-
-
-class MemoryRunOutputStore(RunOutputStore):
-    """Run outputs in the process memory, for tests and local runs."""
-
-    def __init__(self) -> None:
-        self._progress_steps: defaultdict[UUID, list[ProgressStep]] = defaultdict(list)
-        self._stream_chunks: defaultdict[UUID, list[dict[str, Any]]] = defaultdict(list)
-        self._appended = asyncio.Condition()
-
-    async def append_progress_steps(
-        self, run_id: UUID, steps: list[ProgressStep]
-    ) -> None:
-        async with self._appended:
-            self._progress_steps[run_id].extend(steps)
-            self._appended.notify_all()
-
-    async def append_stream_chunks(
-        self, run_id: UUID, chunks: list[dict[str, Any]]
-    ) -> None:
-        async with self._appended:
-            self._stream_chunks[run_id].extend(chunks)
-            self._appended.notify_all()
-
-    async def read_progress_steps(
-        self, run_id: UUID, after: int, wait: timedelta | None = None
-    ) -> RunOutputPage[ProgressStep]:
-        items = await self._read(self._progress_steps[run_id], after, wait)
-        return RunOutputPage(items=items, next=after + len(items))
-
-    async def read_stream_chunks(
-        self, run_id: UUID, after: int, wait: timedelta | None = None
-    ) -> RunOutputPage[dict[str, Any]]:
-        items = await self._read(self._stream_chunks[run_id], after, wait)
-        return RunOutputPage(items=items, next=after + len(items))
-
-    async def _read[TItem](
-        self, log: list[TItem], after: int, wait: timedelta | None
-    ) -> list[TItem]:
-        if wait is not None and len(log) <= after:
-            async with self._appended:
-                try:
-                    await asyncio.wait_for(
-                        self._appended.wait_for(lambda: len(log) > after),
-                        wait.total_seconds(),
-                    )
-                except TimeoutError:
-                    pass
-        return list(log[after:])

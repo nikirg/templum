@@ -7,8 +7,8 @@ from typing import Any
 type Row = dict[str, Any]
 
 
-class Transaction(ABC):
-    """One transaction of a ``Database``: rows are read and written through it.
+class BaseTransaction(ABC):
+    """One transaction of a ``BaseDatabase``: rows are read and written through it.
 
     Rows are plain dicts with a string ``id``. ``where`` matches fields by
     equality; a dotted key (``"author.run_id"``) reaches into nested dicts.
@@ -56,7 +56,7 @@ class Transaction(ABC):
     async def rollback(self) -> None: ...
 
 
-class Database(ABC):
+class BaseDatabase(ABC):
     """The database of the entities and their runs.
 
     Transactions are implicit: ``async with database.transaction():`` opens
@@ -66,18 +66,18 @@ class Database(ABC):
     """
 
     def __init__(self) -> None:
-        self._current: ContextVar[Transaction | None] = ContextVar(
+        self._current: ContextVar[BaseTransaction | None] = ContextVar(
             f"templum_transaction_{id(self)}", default=None
         )
 
     @abstractmethod
-    async def _begin(self) -> Transaction: ...
+    async def _begin(self) -> BaseTransaction: ...
 
-    def current_transaction(self) -> Transaction | None:
+    def current_transaction(self) -> BaseTransaction | None:
         return self._current.get()
 
     @asynccontextmanager
-    async def transaction(self) -> AsyncGenerator[Transaction]:
+    async def transaction(self) -> AsyncGenerator[BaseTransaction]:
         if (joined := self._current.get()) is not None:
             yield joined
             return

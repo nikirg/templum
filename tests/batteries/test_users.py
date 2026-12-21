@@ -2,7 +2,7 @@ from collections.abc import Iterator
 from datetime import timedelta
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import APIRouter
 from fastapi.testclient import TestClient
 
 from templum import (
@@ -20,7 +20,14 @@ from templum.batteries.users import (
     User,
     UserService,
 )
-from templum.batteries.users.http import BearerTokenAuthenticator, login_router
+from templum.batteries.users.authentication import BearerTokenAuthenticator
+from templum.batteries.users.router import login_router
+from templum.runtime.http import (
+    CurrentPrincipal,
+    DependencySetup,
+    RunTracker,
+    TemplumAPI,
+)
 
 SETUP = Author(trigger="setup")
 
@@ -66,27 +73,42 @@ async def test_password_token_and_principal(user_service: UserService) -> None:
     assert await user_service.principal_for_token(token) is None
 
 
-@pytest.fixture
-def client(user_service: UserService) -> Iterator[TestClient]:
-    authenticator = BearerTokenAuthenticator(user_service)
-    policy = RoleAccessPolicy[DomainEntity](
-        read_roles={"billing"},
-        create_roles={"admin"},
-        update_roles={"admin"},
-        delete_roles={"admin"},
-    )
-    app = FastAPI()
+class UsersSetup(DependencySetup):
+    INJECTABLE = (UserService,)
 
-    @app.get("/me")
-    async def me(request: Request) -> dict[str, bool]:
-        principal = await authenticator.authenticate(request)
-        return {"can_read": policy.can_read(principal, Payer(name="Aetna"))}
-
-    app.include_router(login_router(user_service))
-    with TestClient(app) as client:
-        client.portal.call(  # type: ignore[union-attr]
-            user_service.create_user, "ann@example.com", "secret", ["billing"], SETUP
+    def __init__(self) -> None:
+        database = MemoryDatabase()
+        self.run_service = RunService(database, MemoryRunOutputStore())
+        self.run_tracker = RunTracker(self.run_service)
+        self.user_service = UserService(
+            Repository(User, database, self.run_service),
+            Repository(ApiToken, database, self.run_service),
         )
+        self.authenticator = BearerTokenAuthenticator(self.user_service)
+
+    async def init(self) -> None:
+        await self.user_service.create_user(
+            "ann@example.com", "secret", ["billing"], SETUP
+        )
+
+
+me_router = APIRouter()
+POLICY = RoleAccessPolicy[DomainEntity](
+    read_roles={"billing"},
+    create_roles={"admin"},
+    update_roles={"admin"},
+    delete_roles={"admin"},
+)
+
+
+@me_router.get("/me")
+async def me(caller: CurrentPrincipal) -> dict[str, bool]:
+    return {"can_read": POLICY.can_read(caller, Payer(name="Aetna"))}
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    with TestClient(TemplumAPI(UsersSetup, [login_router, me_router])) as client:
         yield client
 
 

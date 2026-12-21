@@ -9,7 +9,7 @@
 ### Third-party clients
 
 * Prefer an official SDK when it fits the project requirements.
-* Use `niquests` when there is no suitable official client or when a direct HTTP client is simpler and more maintainable.
+* Use `niquests` when there is no suitable official client or when a direct HTTP client is simpler and more maintainable. Never `httpx`, `requests` or `aiohttp`.
 
 ### Dependency management
 

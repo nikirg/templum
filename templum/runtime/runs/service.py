@@ -1,7 +1,9 @@
 import asyncio
 import logging
+import random
 from collections import Counter
-from contextlib import suppress
+from collections.abc import Awaitable, Callable, Iterator, Sequence
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, cast
@@ -12,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 from templum.runtime.clock import utc_now
 from templum.runtime.entities.author import Author
 from templum.runtime.entities.entity import Entity
+from templum.runtime.entities.write_hooks.base import BaseWriteHook, EntityWrite
 from templum.runtime.entities.writes import WriteOptions
 from templum.runtime.handlers.handler import (
     BaseEntityHandler,
@@ -31,15 +34,22 @@ from templum.runtime.runs.execution import (
     RunOutputBuffer,
 )
 from templum.runtime.runs.metrics import QueueMetrics, run_labels
-from templum.runtime.runs.output import ProgressStep, RunOutputPage, RunOutputStore
+from templum.runtime.runs.observers.base import BaseRunObserver
+from templum.runtime.runs.output.base import (
+    BaseRunOutputStore,
+    ProgressStep,
+    RunOutputPage,
+)
 from templum.runtime.runs.processing import EntityHandlerState, EntityProcessing
 from templum.runtime.runs.run import Run, RunStatus, WriteOperation
-from templum.runtime.storage.database import Database, Transaction
+from templum.runtime.storage.base import BaseDatabase, BaseTransaction
+from templum.runtime.storage.errors import TransactionConflict
 
 logger = logging.getLogger("templum.runs")
 
 _RUNS = "runs"
 _HANDLER_STATES = "entity_handler_states"
+_CONFLICT_ATTEMPTS = 5
 _RETRYABLE_STATUSES = frozenset(
     {RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.EXPIRED}
 )
@@ -73,24 +83,28 @@ class RunService:
     sleeping runs do not count. ``lease_duration`` is how long a run stays
     taken by a replica that stopped extending its lease; ``poll_interval`` is
     how often the replica looks for runs written by other replicas or come
-    due, and for cancels requested elsewhere.
+    due, and for cancels requested elsewhere. ``observers`` see every run the
+    replica executes (traces, metrics).
     """
 
     def __init__(
         self,
-        database: Database,
-        output_store: RunOutputStore,
+        database: BaseDatabase,
+        output_store: BaseRunOutputStore,
         *,
         lease_duration: timedelta = timedelta(seconds=30),
         poll_interval: timedelta = timedelta(seconds=1),
         output_flush_interval: timedelta = timedelta(milliseconds=200),
+        observers: Sequence[BaseRunObserver] = (),
     ) -> None:
         self._database = database
+        self._observers = tuple(observers)
         self._output_store = output_store
         self._lease_duration = lease_duration
         self._poll_interval = poll_interval
         self._output_flush_interval = output_flush_interval
         self._handlers: dict[str, BaseEntityHandler[Any]] = {}
+        self._write_hooks: list[BaseWriteHook] = []
         self._executions: dict[UUID, _Execution] = {}
         self._slots: asyncio.Semaphore | None = None
         self._dispatcher: asyncio.Task[None] | None = None
@@ -113,6 +127,11 @@ class RunService:
                     f"allow handlers, so {handler_class} cannot react to it"
                 )
             self._handlers[handler_class] = handler
+
+    def register_write_hooks(self, hooks: list[BaseWriteHook]) -> None:
+        """Call the hooks on every write of every entity, in the write's
+        transaction, after its runs are created."""
+        self._write_hooks.extend(hooks)
 
     def find_handlers(
         self, entity_name: str, operation: WriteOperation, changed_fields: list[str]
@@ -179,11 +198,20 @@ class RunService:
                 runs.append(run)
             if runs:
                 transaction.after_commit(self._notify_work_available)
+            if self._write_hooks:
+                write = EntityWrite(
+                    entity_snapshot=entity,
+                    operation=operation,
+                    changed_fields=changed_fields,
+                    author=author,
+                )
+                for hook in self._write_hooks:
+                    await hook.on_write(write)
         return runs
 
     async def _execute_in_transaction(
         self,
-        transaction: Transaction,
+        transaction: BaseTransaction,
         handler: TransactionalEntityHandler[Any, Any],
         entity: Entity,
         run: Run,
@@ -201,19 +229,30 @@ class RunService:
             asyncio.Event(),
             self._refuse_sleep_in_transaction,
         )
-        outcome = _Outcome(RunStatus.DONE)
-        try:
-            with run_labels(run.id, run.handler_class):
+        with run_labels(run.id, run.handler_class), self._observed(run):
+            try:
                 result = await handler.run(entity, context)
-            outcome = _Outcome(RunStatus.DONE, result=_dump_result(result))
-        except RunSkipped as skipped:
-            outcome = _Outcome(RunStatus.SKIPPED, error=skipped.reason)
-        finally:
-            await buffer.flush()
-        finished = _finished(run, outcome)
-        await transaction.replace(_RUNS, _run_row(finished))
-        await self._save_handler_state(transaction, finished, make_latest=True)
+                outcome = _Outcome(RunStatus.DONE, result=_dump_result(result))
+            except RunSkipped as skipped:
+                outcome = _Outcome(RunStatus.SKIPPED, error=skipped.reason)
+            finally:
+                await buffer.flush()
+            finished = _finished(run, outcome)
+            await transaction.replace(_RUNS, _run_row(finished))
+            await self._save_handler_state(transaction, finished, make_latest=True)
+            self._report_finished(finished)
         return finished
+
+    @contextmanager
+    def _observed(self, run: Run) -> Iterator[None]:
+        with ExitStack() as stack:
+            for observer in self._observers:
+                stack.enter_context(observer.execution(run))
+            yield
+
+    def _report_finished(self, run: Run) -> None:
+        for observer in self._observers:
+            observer.finished(run)
 
     @staticmethod
     async def _refuse_sleep_in_transaction(moment: datetime) -> None:
@@ -224,7 +263,7 @@ class RunService:
 
     async def _cancel_unfinished_runs(
         self,
-        transaction: Transaction,
+        transaction: BaseTransaction,
         handler_class: str,
         entity_id: UUID,
         author: Author,
@@ -249,7 +288,7 @@ class RunService:
                 await self._request_cancel(transaction, run, author)
 
     async def _request_cancel(
-        self, transaction: Transaction, run: Run, author: Author
+        self, transaction: BaseTransaction, run: Run, author: Author
     ) -> Run:
         updated = run.model_copy(
             update={"cancel_requested": True, "cancel_requested_by": author}
@@ -263,7 +302,7 @@ class RunService:
             execution.cancel_requested.set()
 
     async def _save_handler_state(
-        self, transaction: Transaction, run: Run, *, make_latest: bool = False
+        self, transaction: BaseTransaction, run: Run, *, make_latest: bool = False
     ) -> None:
         """Record the run's status as the handler's state for the entity —
         only when the run is the latest one, or becomes it."""
@@ -373,6 +412,10 @@ class RunService:
             self._work_available.clear()
             try:
                 run = await self._lease_next()
+            except TransactionConflict:
+                # Another replica took or changed a run first: look again.
+                slots.release()
+                continue
             except Exception:
                 slots.release()
                 logger.exception("taking the next run failed")
@@ -447,7 +490,7 @@ class RunService:
                 return leased
         return None
 
-    async def _interrupt(self, transaction: Transaction, run: Run) -> None:
+    async def _interrupt(self, transaction: BaseTransaction, run: Run) -> None:
         """Handle a run whose replica stopped: queue it again when its handler
         asks for that, else fail it as interrupted."""
         handler = self._handlers.get(run.handler_class)
@@ -494,7 +537,7 @@ class RunService:
         lease_keeper = asyncio.create_task(self._keep_lease(execution))
         buffer.start()
         try:
-            with run_labels(run.id, run.handler_class):
+            with run_labels(run.id, run.handler_class), self._observed(run):
                 logger.info("run started")
                 try:
                     outcome = await self._call_handler(
@@ -504,6 +547,7 @@ class RunService:
                     lease_keeper.cancel()
                     await buffer.close()
                 await self._finish(run.id, outcome)
+                self._report_finished(_finished(run, outcome))
                 logger.info("run ended %s", outcome.status)
         except asyncio.CancelledError:
             async with self._database.transaction() as transaction:
@@ -554,6 +598,9 @@ class RunService:
             return _Outcome(RunStatus.FAILED, error=f"{type(error).__name__}: {error}")
 
     async def _finish(self, run_id: UUID, outcome: _Outcome) -> None:
+        await _repeat_on_conflict(lambda: self._finish_once(run_id, outcome))
+
+    async def _finish_once(self, run_id: UUID, outcome: _Outcome) -> None:
         async with self._database.transaction() as transaction:
             row = await transaction.get(_RUNS, str(run_id))
             if row is None or row["status"] != RunStatus.RUNNING:
@@ -584,6 +631,8 @@ class RunService:
                         extended_at = now
                 if run.cancel_requested:
                     execution.cancel_requested.set()
+            except TransactionConflict:
+                pass
             except Exception:
                 logger.exception("keeping the lease of run %s failed", execution.run.id)
 
@@ -609,6 +658,11 @@ class RunService:
             raise RunCancelled
 
     async def _set_sleeping_until(self, run_id: UUID, moment: datetime | None) -> None:
+        await _repeat_on_conflict(lambda: self._set_sleeping_until_once(run_id, moment))
+
+    async def _set_sleeping_until_once(
+        self, run_id: UUID, moment: datetime | None
+    ) -> None:
         async with self._database.transaction() as transaction:
             row = await transaction.get(_RUNS, str(run_id))
             if row is None:
@@ -751,6 +805,19 @@ class RunService:
                 (now - min(due_since)).total_seconds() if due_since else None
             ),
         )
+
+
+async def _repeat_on_conflict(write: Callable[[], Awaitable[None]]) -> None:
+    """Repeat one of the service's own transactions that the database refused
+    for a concurrent one: losing it would leave a run in a wrong state."""
+    for attempt in range(1, _CONFLICT_ATTEMPTS + 1):
+        try:
+            await write()
+            return
+        except TransactionConflict:
+            if attempt == _CONFLICT_ATTEMPTS:
+                raise
+            await asyncio.sleep(random.uniform(0, 0.01 * 2**attempt))
 
 
 def _run_row(run: Run) -> dict[str, Any]:

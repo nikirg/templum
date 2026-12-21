@@ -15,7 +15,7 @@ from templum.runtime.handlers.handler import (
     StreamingEntityHandler,
     TransactionalEntityHandler,
 )
-from templum.runtime.storage.database import Transaction
+from templum.runtime.storage.base import BaseTransaction
 
 
 class EntityService[TEntity: Entity]:
@@ -78,7 +78,7 @@ class EntityService[TEntity: Entity]:
         self._repository.run_service.register_handlers(handlers)
         self._handlers_registered = True
 
-    def transaction(self) -> AbstractAsyncContextManager[Transaction]:
+    def transaction(self) -> AbstractAsyncContextManager[BaseTransaction]:
         """Join the current transaction or open one: writes inside commit or
         roll back together, across services of the same database."""
         return self._repository.transaction()

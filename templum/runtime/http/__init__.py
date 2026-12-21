@@ -8,7 +8,8 @@ wait for the runs its write started, code inside a run cannot.
 """
 
 from templum.runtime.http.api import TemplumAPI
-from templum.runtime.http.authentication import Authenticator, StaticTokenAuthenticator
+from templum.runtime.http.authentication.base import BaseAuthenticator
+from templum.runtime.http.authentication.static_token import StaticTokenAuthenticator
 from templum.runtime.http.dependencies import (
     CurrentPrincipal,
     DependencyInjector,
@@ -28,7 +29,7 @@ from templum.runtime.http.servers import GunicornConfig, HypercornConfig, Uvicor
 from templum.runtime.http.serving import serve_commands
 
 __all__ = [
-    "Authenticator",
+    "BaseAuthenticator",
     "CurrentPrincipal",
     "DeleteRequest",
     "DependencyInjector",

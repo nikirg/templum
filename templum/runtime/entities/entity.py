@@ -1,7 +1,8 @@
+import inspect
 import re
 from abc import ABC, ABCMeta
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar
+from typing import TYPE_CHECKING, Any, ClassVar, get_origin
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
@@ -29,6 +30,10 @@ ENTITY_SYSTEM_FIELDS = frozenset(
 )
 
 
+# Settings of an entity class; a field with one of these names would hide it.
+_CLASS_SETTINGS = frozenset({"entity_name", "handlers_allowed"})
+
+
 class Entity(BaseModel, ABC, metaclass=EntityMeta):
     """Anything ``Repository`` stores: a domain entity or a system entity.
 
@@ -49,6 +54,16 @@ class Entity(BaseModel, ABC, metaclass=EntityMeta):
         cls, *, entity_name: str | None = None, **kwargs: Any
     ) -> None:
         super().__init_subclass__(**kwargs)
+        fields = {
+            name
+            for name, annotation in inspect.get_annotations(cls).items()
+            if get_origin(annotation) is not ClassVar and annotation is not ClassVar
+        }
+        if shadowing := sorted(_CLASS_SETTINGS & fields):
+            raise TypeError(
+                f"{cls.__name__} cannot have a field named {', '.join(shadowing)}: "
+                "the name belongs to the entity class itself"
+            )
         cls.entity_name = (
             entity_name or _CAPITAL_LETTER_INSIDE.sub("_", cls.__name__).lower()
         )

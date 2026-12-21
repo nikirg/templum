@@ -28,7 +28,7 @@ from templum import (
     WriteRejected,
 )
 from templum.runtime.http import (
-    Authenticator,
+    BaseAuthenticator,
     CurrentPrincipal,
     DependencyInjector,
     DependencySetup,
@@ -104,7 +104,7 @@ class PayerAccess(AccessPolicy[Payer]):
         return {"owner_id": principal.user_id}
 
 
-class HeaderAuthenticator(Authenticator):
+class HeaderAuthenticator(BaseAuthenticator):
     async def authenticate(self, request: Request) -> Principal:
         user_id = request.headers.get("x-user")
         if user_id is None:

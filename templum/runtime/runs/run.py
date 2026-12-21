@@ -51,7 +51,7 @@ class Run(BaseModel):
     ``context.sleep_until``: a sleeping run holds no replica slot and does not
     lock its entity. ``cancel_requested`` asks a running handler to stop.
     ``result`` is set by a handler that returns. Progress steps and stream
-    chunks, written as often as the handler likes, live in ``RunOutputStore``.
+    chunks, written as often as the handler likes, live in ``BaseRunOutputStore``.
     """
 
     id: UUID

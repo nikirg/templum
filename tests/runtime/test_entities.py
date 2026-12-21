@@ -44,3 +44,10 @@ def test_author_of_run() -> None:
 def test_author_requires_exactly_one_origin(origins: dict[str, str]) -> None:
     with pytest.raises(ValidationError):
         Author.model_validate(origins)
+
+
+def test_a_field_cannot_hide_the_entity_name() -> None:
+    with pytest.raises(TypeError, match="entity_name"):
+
+        class Subscription(DomainEntity):
+            entity_name: str
