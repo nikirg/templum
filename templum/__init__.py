@@ -21,6 +21,12 @@ from templum.runtime.handlers.handler import (
     StreamingEntityHandler,
     TransactionalEntityHandler,
 )
+from templum.runtime.queries.query import (
+    Query,
+    QueryContext,
+    QueryHandler,
+    QueryService,
+)
 from templum.runtime.runs.access import RunAccessPolicy
 from templum.runtime.runs.errors import (
     RunCancelled,
@@ -89,6 +95,10 @@ __all__ = [
     "Progress",
     "ProgressStep",
     "ProgressStepStatus",
+    "Query",
+    "QueryContext",
+    "QueryHandler",
+    "QueryService",
     "QueueMetrics",
     "Ref",
     "ReferenceViolation",

@@ -31,6 +31,7 @@ Every feature is made of these changes and only these:
 | Add or change its router            | `app/domains/<entity>/router.py`               |
 | Add or change its access policy     | `app/domains/<entity>/access.py`               |
 | Add or change its handlers          | `app/domains/<entity>/handlers/<handler>.py`   |
+| Add or change a query               | `app/queries/<query>/`                         |
 | Add or change a client              | `app/clients/<client>/`                        |
 | Wire any of the above               | `app/setups/local.py`, `app/routers.py`        |
 | Test any of the above               | `tests/`                                       |
@@ -62,6 +63,11 @@ app/
 │       ├── access.py        # optional: who may do what through the api
 │       └── handlers/        # at most two: one transactional, one background
 │           └── <handler>.py # one handler per file
+├── queries/
+│   └── <query>/
+│       ├── query.py         # the question (`Query`) and its answer model
+│       ├── handler.py       # the one handler that answers it
+│       └── router.py        # optional: its HTTP api
 └── clients/
     └── <client>/
         ├── base.py          # the interface handlers depend on
@@ -70,7 +76,8 @@ app/
         ├── <backend>.py     # the real implementation
         └── fake.py          # the fake for tests
 tests/
-└── domains/<entity>/        # test_router.py, test_<handler>.py
+├── domains/<entity>/        # test_router.py, test_<handler>.py
+└── queries/<query>/         # test_router.py, test_handler.py
 ```
 
 ---
@@ -143,7 +150,7 @@ A router is a transport wrapper: parse the request, check access, call a service
 * Responses are `EntityResponse[Entity]` (an entity with its `processing`), `EntityWriteResponse[Entity]` (after a write, with the runs it started, waited for with `run_tracker.wait(written.runs, body.wait)`) and `EntityPage[Entity]`.
 * Before every write, ask the entity's access policy (`can_create`, `can_update`, `can_delete`) and `raise AccessDenied(...)` when it refuses. An entity the caller may not read (`can_read`, `read_filter`) is answered as missing: `raise EntityNotFound(...)`.
 * Raise the runtime's errors as they are; the app turns them into status codes (`AccessDenied` 403, `EntityNotFound` 404, `EntityBusy` 409, `WriteRejected` 422). Use `status.HTTP_*` constants for success codes.
-* The only conditions in a route are access checks and "not found". Anything else (`if` on a status, a call to a client, a computation) is business logic and belongs in a handler.
+* The only conditions in a route are access checks and "not found". Anything else (`if` on a status, a call to a client, a computation) is business logic and belongs in a handler: an entity's handler for a change, a query's handler for a read (see Queries).
 
 ### Nested paths
 
@@ -323,6 +330,82 @@ class SubmitClaim(EntityHandler[Claim, ClaimSubmitted], on_created=True):
 
 ---
 
+## Queries
+
+A query is a question to the product that is answered, not stored: "which packs apply to this url", "what does this payer owe across its claims". Its handler reads through entity services and clients and returns the answer; nothing is written, so there is no run, no history and nothing to retry.
+
+| The request                                         | Is                                                         |
+| --------------------------------------------------- | ---------------------------------------------------------- |
+| entities filtered by their fields                   | a route over the entity's `EntityService` (`find`, `get`)  |
+| an answer worked out from entities or a client      | a query                                                    |
+| a change, or an answer that must be kept or traced  | an entity with handlers ("a request for work is itself an entity") |
+
+```python
+# app/queries/payer_balance/query.py
+from pydantic import BaseModel
+from templum import Query
+
+
+class PayerBalance(Query):
+    payer_id: UUID
+
+
+class Balance(BaseModel):
+    owed_cents: int
+    open_claims: int
+```
+
+```python
+# app/queries/payer_balance/handler.py
+from templum import AnyOf, EntityNotFound, EntityService, QueryContext, QueryHandler
+
+
+class CountBalance(QueryHandler[PayerBalance, Balance]):
+    def __init__(
+        self, payers: EntityService[Payer], claims: EntityService[Claim]
+    ) -> None:
+        self.payers = payers
+        self.claims = claims
+
+    async def run(self, query: PayerBalance, context: QueryContext) -> Balance:
+        await self.payers.get_existing(query.payer_id)
+        unpaid = AnyOf(s for s in ClaimStatus if s is not ClaimStatus.PAID)
+        open_claims = await self.claims.find(
+            {"payer_id": query.payer_id, "status": unpaid}
+        )
+        return Balance(
+            owed_cents=sum(c.amount_cents for c in open_claims),
+            open_claims=len(open_claims),
+        )
+```
+
+```python
+# app/queries/payer_balance/router.py
+Balances = Annotated[
+    QueryService[PayerBalance, Balance],
+    Depends(DependencyInjector.provide(QueryService[PayerBalance, Balance])),
+]
+
+
+@router.get("/payers/{payer_id}/balance")
+async def payer_balance(
+    payer_id: UUID, principal: CurrentPrincipal, payers: Payers, balances: Balances
+) -> Balance:
+    await _readable_payer(payers, payer_id, principal)
+    return await balances.ask(PayerBalance(payer_id=payer_id), principal.as_author())
+```
+
+### Required
+
+* One handler per query, in `app/queries/<query>/handler.py`; the query and its answer are models in `query.py`.
+* The handler never writes: no `create`, `update_fields` or `delete`, no client call that changes something outside. A query that needs to write is an entity.
+* It answers inside the request that asked it, so it is quick: no sleeping, no waiting for runs, no long client calls.
+* Access stays in the router: it checks what the caller may read before asking, as for any read. The handler gets `context.author` for what depends on who asks, never to decide access.
+* A missing thing is `raise EntityNotFound(...)` (404), as in routes.
+* Routers get the query as `QueryService[Query, Result]` and ask it with `await service.ask(query, principal.as_author())`.
+
+---
+
 ## Clients
 
 A client is the only way a handler reaches the outside (a payer portal, an LLM, email). Before writing one, check the batteries (below): email is already there.
@@ -428,7 +511,7 @@ The CLI is how the api is served; `app/api.py` and `app/cli/` belong to the fram
 
 ## Wiring
 
-`app/setups/local.py` creates everything, explicitly, as a `DependencySetup` from `templum.runtime.http`, in this order: the run service, the entity services, the clients, then the handlers of each entity, registered with its service. Services exist before any handler, so handlers can take any service. Routers get what is listed in `INJECTABLE`.
+`app/setups/local.py` creates everything, explicitly, as a `DependencySetup` from `templum.runtime.http`, in this order: the run service, the entity services, the clients, then the handlers of each entity, registered with its service, and the query services, each over its handler (`QueryService(CountBalance(self.payer_service, self.claim_service))`). Services exist before any handler, so handlers can take any service. Routers get what is listed in `INJECTABLE`: entity services as `EntityService[Entity]`, query services as `QueryService[Query, Result]`.
 
 ```python
 class LocalSetup(DependencySetup):

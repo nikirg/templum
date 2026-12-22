@@ -232,6 +232,8 @@ GET /runs/aed8de64-…
 
 A client that needs the result right away sends `"wait": 5`, and the response comes once the runs the write started have finished.
 
+A read that has to work its answer out (a price with discounts, the orders late to ship) is a **query**: a `Query` model, a `QueryHandler` that answers it from entity services and clients, and a router that asks it through `QueryService[Query, Result]`. Nothing is written, so a query has no runs.
+
 ## The project
 
 ```text
@@ -243,6 +245,7 @@ shop/
 │   │   ├── router.py
 │   │   ├── access.py              who may read and write it (optional)
 │   │   └── handlers/<handler>.py
+│   ├── queries/<query>/           ◀ answers worked out on request: query.py, handler.py, router.py
 │   ├── clients/<client>/          ◀ adapters to the outside: base.py, <impl>.py, fake.py
 │   ├── setups/local.py            ◀ wiring
 │   ├── routers.py                 ◀ the list of routers
@@ -299,7 +302,7 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 
 | From                    | What                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, `BaseWriteHook`, `BaseRunObserver`, references (`Ref`, `OwnedBy`, `Refs`), matches (`AnyOf`, `Has`), errors |
+| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `Query`, `QueryHandler`, `QueryService`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, `BaseWriteHook`, `BaseRunObserver`, references (`Ref`, `OwnedBy`, `Refs`), matches (`AnyOf`, `Has`, `Before`), `Retention`, `RetentionLoop`, `MemoryDatabase`, `ExpiringMemoryDatabase`, errors |
 | `templum.runtime.http`  | `TemplumAPI`, `serve_commands`, `UvicornConfig`…, `DependencySetup`, `DependencyInjector`, `CurrentPrincipal`, `WriteRequest`, `EntityResponse`, `RunTracker` |
 | `templum.batteries.scheduling` | `Schedule`, `Cron`, handlers `CheckSchedulePayload`, `RunSchedule`                |
 | `templum.batteries.files`      | `BaseFileStorage`, `LocalFileStorage`, `S3FileStorage`                                |
