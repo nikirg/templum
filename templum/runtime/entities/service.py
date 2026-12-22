@@ -100,6 +100,18 @@ class EntityService[TEntity: Entity]:
         """Entities whose fields equal ``where``, oldest first."""
         return await self._repository.find(where, limit=limit, offset=offset)
 
+    async def count(self, where: Mapping[str, Any] | None = None) -> int:
+        """How many entities ``where`` matches, counted by the database:
+        ``AnyOf`` and ``Has`` work in it as in ``find``."""
+        return await self._repository.count(where)
+
+    async def count_by(
+        self, field: str, where: Mapping[str, Any] | None = None
+    ) -> dict[Any, int]:
+        """How many entities ``where`` matches for each value of ``field``, in
+        one query: ``{"draft": 3, "sent": 7}``."""
+        return await self._repository.count_by(field, where)
+
     async def create(
         self, entity: TEntity, author: Author, options: WriteOptions | None = None
     ) -> WriteResult[TEntity]:

@@ -1,17 +1,48 @@
 from abc import ABC, abstractmethod
-from collections.abc import AsyncGenerator, Callable, Mapping
+from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any
 
 type Row = dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class RowReference:
+    """A field of a table's rows that holds the id of a row of ``target``; it
+    must name one, or be null. ``cascade``: the row goes with that one, else
+    that one cannot be deleted while it is named."""
+
+    column: str
+    target: str
+    cascade: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class AnyOf:
+    """In ``where``: the field equals one of ``values``."""
+
+    values: tuple[Any, ...]
+
+    def __init__(self, values: Iterable[Any]) -> None:
+        object.__setattr__(self, "values", tuple(values))
+
+
+@dataclass(frozen=True, slots=True)
+class Has:
+    """In ``where``: the field is a list holding ``value``."""
+
+    value: Any
 
 
 class BaseTransaction(ABC):
     """One transaction of a ``BaseDatabase``: rows are read and written through it.
 
     Rows are plain dicts with a string ``id``. ``where`` matches fields by
-    equality; a dotted key (``"author.run_id"``) reaches into nested dicts.
+    equality, or by ``AnyOf`` and ``Has``; a dotted key (``"author.run_id"``)
+    reaches into nested dicts. References declared for a table are checked
+    when the transaction commits: ``ReferenceViolation`` otherwise.
     """
 
     def __init__(self) -> None:
@@ -50,6 +81,17 @@ class BaseTransaction(ABC):
     ) -> list[Row]: ...
 
     @abstractmethod
+    async def count(self, table: str, where: Mapping[str, Any] | None = None) -> int:
+        """How many rows ``where`` matches."""
+
+    @abstractmethod
+    async def count_by(
+        self, table: str, field: str, where: Mapping[str, Any] | None = None
+    ) -> dict[Any, int]:
+        """How many rows ``where`` matches for each value of ``field``; a row
+        without it counts under ``None``."""
+
+    @abstractmethod
     async def commit(self) -> None: ...
 
     @abstractmethod
@@ -69,6 +111,12 @@ class BaseDatabase(ABC):
         self._current: ContextVar[BaseTransaction | None] = ContextVar(
             f"templum_transaction_{id(self)}", default=None
         )
+        # The references of each table, declared by its repository.
+        self.references: dict[str, tuple[RowReference, ...]] = {}
+
+    def declare(self, table: str, references: Iterable[RowReference]) -> None:
+        """The references the rows of ``table`` hold, to be enforced."""
+        self.references[table] = tuple(references)
 
     @abstractmethod
     async def _begin(self) -> BaseTransaction: ...
@@ -128,3 +176,13 @@ class BaseDatabase(ABC):
                 limit=limit,
                 offset=offset,
             )
+
+    async def count(self, table: str, where: Mapping[str, Any] | None = None) -> int:
+        async with self.transaction() as transaction:
+            return await transaction.count(table, where)
+
+    async def count_by(
+        self, table: str, field: str, where: Mapping[str, Any] | None = None
+    ) -> dict[Any, int]:
+        async with self.transaction() as transaction:
+            return await transaction.count_by(table, field, where)

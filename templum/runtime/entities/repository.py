@@ -7,6 +7,7 @@ from templum.runtime.clock import utc_now
 from templum.runtime.entities.author import Author
 from templum.runtime.entities.entity import ENTITY_SYSTEM_FIELDS, Entity
 from templum.runtime.entities.errors import EntityBusy, EntityNotFound
+from templum.runtime.entities.references import row_references
 from templum.runtime.entities.writes import WriteOptions, WriteResult
 from templum.runtime.runs.run import WriteOperation
 from templum.runtime.runs.service import RunService
@@ -32,6 +33,7 @@ class Repository[TEntity: Entity]:
         self.entity_type = entity_type
         self._database = database
         self.run_service = run_service
+        database.declare(self.entity_name, row_references(entity_type))
 
     @property
     def entity_name(self) -> str:
@@ -65,6 +67,16 @@ class Repository[TEntity: Entity]:
             self.entity_name, where, order_by="created_at", limit=limit, offset=offset
         )
         return [self.entity_type.model_validate(row) for row in rows]
+
+    async def count(self, where: Mapping[str, Any] | None = None) -> int:
+        """How many entities ``where`` matches, counted by the database."""
+        return await self._database.count(self.entity_name, where)
+
+    async def count_by(
+        self, field: str, where: Mapping[str, Any] | None = None
+    ) -> dict[Any, int]:
+        """How many entities ``where`` matches for each value of ``field``."""
+        return await self._database.count_by(self.entity_name, field, where)
 
     async def create(
         self, entity: TEntity, author: Author, options: WriteOptions | None = None

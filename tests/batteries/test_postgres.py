@@ -13,10 +13,16 @@ import pytest_asyncio
 from pydantic import BaseModel, SecretStr
 
 from templum import (
+    AnyOf,
     Author,
     DomainEntity,
     EntityHandler,
     EntityService,
+    Has,
+    OwnedBy,
+    Ref,
+    ReferenceViolation,
+    Refs,
     Repository,
     RunContext,
     RunService,
@@ -250,3 +256,108 @@ async def test_two_replicas_execute_every_run_once(
 
     assert len(executed) == 20
     assert len(set(executed)) == 20
+
+
+class Payer(DomainEntity):
+    name: str
+
+
+class Bill(DomainEntity):
+    payer_id: Ref[Payer]
+    status: str = "new"
+
+
+class Line(DomainEntity):
+    bill_id: OwnedBy[Bill]
+    amount: int
+
+
+class Batch(DomainEntity):
+    bill_ids: Refs[Bill] = ()
+
+
+def _services(
+    database: PostgresDatabase,
+) -> tuple[
+    EntityService[Payer], EntityService[Bill], EntityService[Line], EntityService[Batch]
+]:
+    runs = RunService(database, PostgresRunOutputStore(database))
+    return (
+        EntityService(Repository(Payer, database, runs)),
+        EntityService(Repository(Bill, database, runs)),
+        EntityService(Repository(Line, database, runs)),
+        EntityService(Repository(Batch, database, runs)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_reference_is_a_column_with_an_index_and_a_foreign_key(
+    database: PostgresDatabase,
+) -> None:
+    payers, bills, _, _ = _services(database)
+    payer = (await payers.create(Payer(name="Acme"), USER)).item
+    await bills.create(Bill(payer_id=payer.id), USER)
+
+    async with database.pool.acquire() as connection:
+        column = await connection.fetchval("SELECT payer_id FROM bill LIMIT 1")
+        index = await connection.fetchval(
+            "SELECT true FROM pg_indexes WHERE indexname = 'bill_payer_id'"
+        )
+        key = await connection.fetchval(
+            "SELECT confdeltype FROM pg_constraint WHERE conname = 'bill_payer_id_fk'"
+        )
+    assert column == str(payer.id) and index
+    assert key == b"a"  # no action: a payer named by a bill is not deleted
+
+
+@pytest.mark.asyncio
+async def test_references_are_enforced_at_commit(database: PostgresDatabase) -> None:
+    payers, bills, lines, _ = _services(database)
+
+    with pytest.raises(ReferenceViolation):
+        await bills.create(Bill(payer_id=uuid4()), USER)
+    payer = Payer(name="Acme")
+    async with bills.transaction():
+        bill = (await bills.create(Bill(payer_id=payer.id), USER)).item
+        await payers.create(payer, USER)
+    for amount in (10, 20):
+        await lines.create(Line(bill_id=bill.id, amount=amount), USER)
+    with pytest.raises(ReferenceViolation):
+        await payers.delete(payer.id, USER)
+    await bills.delete(bill.id, USER)
+
+    assert await payers.get(payer.id) is not None
+    assert await lines.count() == 0
+
+
+@pytest.mark.asyncio
+async def test_rows_written_before_a_reference_are_left_unchecked(
+    database: PostgresDatabase,
+) -> None:
+    await database.insert("bill", {"id": str(uuid4()), "payer_id": str(uuid4())})
+    database.created_tables.discard("bill")
+    payers, bills, _, _ = _services(database)
+    payer = (await payers.create(Payer(name="Acme"), USER)).item
+
+    await bills.create(Bill(payer_id=payer.id), USER)
+
+    assert await bills.count() == 2
+
+
+@pytest.mark.asyncio
+async def test_counts_and_matches_run_in_postgres(database: PostgresDatabase) -> None:
+    payers, bills, _, batches = _services(database)
+    payer = (await payers.create(Payer(name="Acme"), USER)).item
+    made = [
+        (await bills.create(Bill(payer_id=payer.id, status=status), USER)).item
+        for status in ("new", "new", "paid")
+    ]
+    await batches.create(Batch(bill_ids=(made[0].id, made[2].id)), USER)
+
+    assert await bills.count() == 3
+    assert await bills.count_by("status") == {"new": 2, "paid": 1}
+    assert await bills.count_by("payer_id", {"status": "new"}) == {str(payer.id): 2}
+    found = await bills.find({"id": AnyOf([made[0].id, made[2].id])})
+    assert {b.id for b in found} == {made[0].id, made[2].id}
+    assert await batches.count({"bill_ids": Has(made[2].id)}) == 1
+    assert await batches.count({"bill_ids": Has(made[1].id)}) == 0

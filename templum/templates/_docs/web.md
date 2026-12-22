@@ -82,16 +82,17 @@ tests/
 * An entity is a `DomainEntity` subclass with typed fields; its name in runs is the class name in snake case (`ClaimCheck` → `claim_check`).
 * Do not declare `id`, `created_at`, `updated_at`, `created_by`, `updated_by`: the runtime fills them on every write.
 * Invariants of one entity are pydantic validators on the entity. Invariants across entities are transactional handlers (below).
-* A child entity refers to its parent by a field `<parent>_id: UUID`.
+* A child entity refers to its parent by a field `<parent>_id: Ref[Parent]`: the database refuses a child naming no parent and the delete of a parent still named. A child that lives and dies with its parent is `OwnedBy[Parent]`: deleting the parent deletes it in the same transaction, without running its handlers. Several references (many-to-many) are `Refs[Other]`, found with `Has(id)` and not enforced. A reference is a `UUID` to the code; it may be optional (`Ref[Payer] | None`).
 * A business status is a plain field written by handlers (`status: ClaimStatus`). Whether handlers are still processing the entity is what `RunTracker.processing` shows; do not mirror it in fields.
 * A request for work is itself an entity: to "check claims of payer X for a period", create a `ClaimsCheck` entity with those fields; a handler reacts to its creation and writes the outcome back to it.
 * Time in an entity that may be created by a schedule is relative to its creation (`lookback_days: int`, `as_of: date | None` meaning "the creation date"), never an absolute date baked into the schedule.
 
 ```python
 from enum import StrEnum
-from uuid import UUID
 
-from templum import DomainEntity
+from templum import DomainEntity, Ref
+
+from app.domains.payer.entity import Payer
 
 
 class ClaimStatus(StrEnum):
@@ -100,7 +101,7 @@ class ClaimStatus(StrEnum):
 
 
 class Claim(DomainEntity):
-    payer_id: UUID
+    payer_id: Ref[Payer]
     number: str
     amount_cents: int
     status: ClaimStatus = ClaimStatus.NEW
@@ -115,7 +116,8 @@ Every entity has one `EntityService[Entity]` from the runtime, created in the se
 | Method                                         | Does                                                        |
 | ---------------------------------------------- | ----------------------------------------------------------- |
 | `get(id)` / `get_existing(id)`                 | the entity, or `None` / `EntityNotFound`                    |
-| `find(where, limit=, offset=)`                 | entities whose fields equal `where`, oldest first           |
+| `find(where, limit=, offset=)`                 | entities whose fields equal `where`, oldest first; a value of `where` may be `AnyOf([...])` (one of them) or `Has(x)` (a list holding it) |
+| `count(where)` / `count_by(field, where)`      | how many match, in total or for each value of `field`, counted by the database: never `len(find(...))` |
 | `create(entity, author, options)`              | writes a new entity, returns `WriteResult` (item and runs)  |
 | `update(entity, author, options)`              | writes the whole entity; changed fields are found by diff   |
 | `update_fields(id, changes, author, options)`  | reads the current entity and writes it with `changes`       |

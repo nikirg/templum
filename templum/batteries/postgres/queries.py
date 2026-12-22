@@ -56,22 +56,33 @@ class DeleteRow(BaseTemplate):
 
 
 # How a field of ``where`` is matched: "contains" takes the field nested in a
-# document (equality for a scalar, uses the GIN index); "equals" takes the path
-# and the value (a list or an object, where containment is not equality).
-type FieldMatch = Literal["contains", "equals"]
+# document (equality for a scalar, a list holding a value; uses the GIN index);
+# "equals" takes the path and the value (a list or an object, where
+# containment is not equality); "any" takes the path and the values it may be.
+type FieldMatch = Literal["contains", "equals", "any"]
 
 
 class FindRows(BaseTemplate):
-    """SELECT data FROM "{{ table | replace('"', '""') }}"
-    {%- set parameter = namespace(number=0) %}
+    """SELECT
+    {%- if select == "rows" %} data
+    {%- elif select == "count" %} count(*)
+    {%- else %} data #> $1 AS value, count(*) AS n
+    {%- endif %}
+    FROM "{{ table | replace('"', '""') }}"
+    {%- set parameter = namespace(number=1 if select == "count_by" else 0) %}
     {%- for match in matches %}
     {{ "WHERE" if loop.first else "AND" }}
     {%- if match == "contains" %}{% set parameter.number = parameter.number + 1 %}
         data @> ${{ parameter.number }}::jsonb
-    {%- else %}{% set parameter.number = parameter.number + 2 %}
+    {%- elif match == "equals" %}{% set parameter.number = parameter.number + 2 %}
         data #> ${{ parameter.number - 1 }} = ${{ parameter.number }}::jsonb
+    {%- else %}{% set parameter.number = parameter.number + 2 %}
+        data #> ${{ parameter.number - 1 }} = ANY(${{ parameter.number }}::jsonb[])
     {%- endif %}
     {%- endfor %}
+    {%- if select == "count_by" %}
+    GROUP BY 1
+    {%- elif select == "rows" %}
     ORDER BY
     {%- if order_by %}{% set parameter.number = parameter.number + 1 %}
     {%- set field = "data #> $" ~ parameter.number %}
@@ -86,14 +97,56 @@ class FindRows(BaseTemplate):
     {%- endif %}
     {%- if offset %}{% set parameter.number = parameter.number + 1 %}
     OFFSET ${{ parameter.number }}
+    {%- endif %}
     {%- endif %}"""
 
     table: str
     matches: list[FieldMatch]
-    order_by: bool
-    descending: bool
-    limit: bool
-    offset: bool
+    select: Literal["rows", "count", "count_by"] = "rows"
+    order_by: bool = False
+    descending: bool = False
+    limit: bool = False
+    offset: bool = False
+
+
+# A reference: a column of its own taken from the document, an index on it, and
+# a foreign key checked at commit; rows written before it are not checked.
+class AddReferenceColumn(BaseTemplate):
+    """ALTER TABLE "{{ table | replace('"', '""') }}"
+    ADD COLUMN IF NOT EXISTS "{{ column | replace('"', '""') }}" text
+    GENERATED ALWAYS AS (data ->> {{ "'" ~ column | replace("'", "''") ~ "'" }}) STORED"""
+
+    table: str
+    column: str
+
+
+class CreateReferenceIndex(BaseTemplate):
+    """CREATE INDEX IF NOT EXISTS "{{ name | replace('"', '""') }}"
+    ON "{{ table | replace('"', '""') }}" ("{{ column | replace('"', '""') }}")"""
+
+    name: str
+    table: str
+    column: str
+
+
+class FindConstraint(BaseTemplate):
+    """SELECT true FROM pg_constraint WHERE conname = $1"""
+
+
+class AddForeignKey(BaseTemplate):
+    """ALTER TABLE "{{ table | replace('"', '""') }}"
+    ADD CONSTRAINT "{{ name | replace('"', '""') }}"
+    FOREIGN KEY ("{{ column | replace('"', '""') }}")
+    REFERENCES "{{ target | replace('"', '""') }}" (id)
+    ON DELETE {{ "CASCADE" if cascade else "NO ACTION" }}
+    DEFERRABLE INITIALLY DEFERRED
+    NOT VALID"""
+
+    name: str
+    table: str
+    column: str
+    target: str
+    cascade: bool
 
 
 class CreateOutputTable(BaseTemplate):

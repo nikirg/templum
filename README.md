@@ -76,7 +76,7 @@ A **background** handler runs after the commit, as a `Run` in the queue. It may 
 class ShipOrder(EntityHandler[Order, OrderShipped], on_created=True):
     def __init__(self, orders: EntityService[Order], carrier: Carrier) -> None:
         self.orders = orders
-        self.carrier = carrier          # a client: app/clients/carrier/
+        self.carrier = carrier  # a client: app/clients/carrier/
 
     async def run(self, entity_snapshot: Order, context: RunContext) -> OrderShipped:
         order = entity_snapshot
@@ -128,7 +128,9 @@ async def create_order(
 ) -> EntityWriteResponse[Order]:
     order = Order(**body.data.model_dump())
     written = await orders.create(order, principal.as_author(), body.options)
-    return EntityWriteResponse(item=written.item, runs=await runs.wait(written.runs, body.wait))
+    return EntityWriteResponse(
+        item=written.item, runs=await runs.wait(written.runs, body.wait)
+    )
 
 
 @router.get("/{order_id}")
@@ -145,7 +147,7 @@ Everything is created explicitly, in one place. `app/setups/local.py`:
 
 ```python
 class LocalSetup(DependencySetup):
-    INJECTABLE = (EntityService[Order],)          # what routers can get
+    INJECTABLE = (EntityService[Order],)  # what routers can get
 
     def __init__(self, config: Config) -> None:
         database = MemoryDatabase()
@@ -153,11 +155,15 @@ class LocalSetup(DependencySetup):
         self.run_tracker = RunTracker(self.run_service)
         self.authenticator = StaticTokenAuthenticator(config.APP_AUTH_TOKEN)
 
-        self.order_service = EntityService(Repository(Order, database, self.run_service))
+        self.order_service = EntityService(
+            Repository(Order, database, self.run_service)
+        )
 
         self.order_service.register_handlers(
             transactional_handler=CheckOrder(),
-            background_handler=ShipOrder(self.order_service, HttpCarrier(config.CARRIER)),
+            background_handler=ShipOrder(
+                self.order_service, HttpCarrier(config.CARRIER)
+            ),
         )
 ```
 
@@ -261,7 +267,7 @@ config = Config()
 api = TemplumAPI(
     config.build_setup,
     ROUTERS,
-    replica_concurrency=config.APP_REPLICA_CONCURRENCY,   # runs at once per process
+    replica_concurrency=config.APP_REPLICA_CONCURRENCY,  # runs at once per process
     fastapi_options={"title": config.APP_NAME, "root_path": "/shop"},
 )
 api.fastapi.add_middleware(CORSMiddleware, allow_origins=["*"])
@@ -293,7 +299,7 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 
 | From                    | What                                                                                     |
 | ----------------------- | ---------------------------------------------------------------------------------------- |
-| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, `BaseWriteHook`, `BaseRunObserver`, errors |
+| `templum`               | `DomainEntity`, `EntityService`, `Repository`, handlers, `RunContext`, `RunService`, `AccessPolicy`, `RunAccessPolicy`, `BaseWriteHook`, `BaseRunObserver`, references (`Ref`, `OwnedBy`, `Refs`), matches (`AnyOf`, `Has`), errors |
 | `templum.runtime.http`  | `TemplumAPI`, `serve_commands`, `UvicornConfig`…, `DependencySetup`, `DependencyInjector`, `CurrentPrincipal`, `WriteRequest`, `EntityResponse`, `RunTracker` |
 | `templum.batteries.scheduling` | `Schedule`, `Cron`, handlers `CheckSchedulePayload`, `RunSchedule`                |
 | `templum.batteries.files`      | `BaseFileStorage`, `LocalFileStorage`, `S3FileStorage`                                |
@@ -305,6 +311,8 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 | `templum.batteries.email`      | `BaseEmailSender`, `EmailMessage`, `SmtpEmailSender`, `FakeEmailSender`                 |
 | `templum.batteries.webhooks`   | subscriptions to writes of entities, signed POSTs (Standard Webhooks) with retries, ready-made `webhook_router` (extra `templum[webhooks]`) |
 | `templum.batteries.postgres`   | `PostgresDatabase`, `PostgresRunOutputStore`, `PostgresConfig` (extra `templum[postgres]`) |
+
+Entities refer to each other by fields: `payer_id: Ref[Payer]` names an existing payer, `bill_id: OwnedBy[Bill]` goes with its bill, `bill_ids: Refs[Bill]` lists several. Both databases enforce them at commit (`ReferenceViolation`, answered 422); in Postgres each is a column of its own with an index and a foreign key, added `NOT VALID`, so rows written before are left as they are. `count(where)` and `count_by(field, where)` count in the database, and `where` takes `AnyOf([...])` and `Has(x)`.
 
 The generated setup keeps data in memory: it is lost on restart. To keep it, use the Postgres battery in the setup: `PostgresDatabase(config.POSTGRES)` and `PostgresRunOutputStore(database)`, connected in the setup's `init` and closed in its `dispose`.
 
