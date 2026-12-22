@@ -8,6 +8,7 @@ from templum.runtime.entities.access import Principal
 from templum.runtime.entities.service import EntityService
 from templum.runtime.http.authentication.base import BaseAuthenticator
 from templum.runtime.http.run_tracker import RunTracker
+from templum.runtime.queries.query import QueryService
 from templum.runtime.runs.service import RunService
 
 
@@ -16,7 +17,8 @@ class DependencySetup(ABC):
 
     A setup creates everything the app runs on: the run service, the entity
     services (registering their handlers), the services routers get
-    (``INJECTABLE``, an entity service as ``EntityService[Entity]``), and who
+    (``INJECTABLE``, an entity service as ``EntityService[Entity]``, a query
+    service as ``QueryService[Query, Result]``), and who
     the caller is. ``BaseAuthenticator``, ``RunTracker`` and ``RunService`` are
     injectable in every setup.
     """
@@ -79,6 +81,13 @@ def _find_in_setup(setup: DependencySetup, service_type: type) -> object:
             value
             for value in vars(setup).values()
             if isinstance(value, EntityService) and value.entity_type is entity_type
+        )
+    elif get_origin(service_type) is QueryService:
+        query_type = get_args(service_type)[0]
+        found = (
+            value
+            for value in vars(setup).values()
+            if isinstance(value, QueryService) and value.query_type is query_type
         )
     else:
         found = (v for v in vars(setup).values() if isinstance(v, service_type))
