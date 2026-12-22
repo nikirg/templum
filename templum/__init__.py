@@ -9,6 +9,8 @@ from templum.runtime.entities.errors import (
 )
 from templum.runtime.entities.references import OwnedBy, Ref, Refs
 from templum.runtime.entities.repository import Repository
+from templum.runtime.entities.retention import Retention
+from templum.runtime.entities.retention_loop import RetentionLoop
 from templum.runtime.entities.service import EntityService
 from templum.runtime.entities.write_hooks.base import BaseWriteHook, EntityWrite
 from templum.runtime.entities.writes import WriteOptions, WriteResult
@@ -46,9 +48,15 @@ from templum.runtime.runs.processing import (
 )
 from templum.runtime.runs.run import Run, RunStatus, WriteOperation
 from templum.runtime.runs.service import RunService
-from templum.runtime.storage.base import AnyOf, BaseDatabase, BaseTransaction, Has
+from templum.runtime.storage.base import (
+    AnyOf,
+    BaseDatabase,
+    BaseTransaction,
+    Before,
+    Has,
+)
 from templum.runtime.storage.errors import ReferenceViolation, TransactionConflict
-from templum.runtime.storage.memory import MemoryDatabase
+from templum.runtime.storage.memory import ExpiringMemoryDatabase, MemoryDatabase
 
 __all__ = [
     "AccessDenied",
@@ -61,6 +69,7 @@ __all__ = [
     "BaseRunOutputStore",
     "BaseTransaction",
     "BaseWriteHook",
+    "Before",
     "DomainEntity",
     "Entity",
     "EntityBusy",
@@ -70,6 +79,7 @@ __all__ = [
     "EntityProcessing",
     "EntityService",
     "EntityWrite",
+    "ExpiringMemoryDatabase",
     "Has",
     "MemoryDatabase",
     "MemoryRunOutputStore",
@@ -84,6 +94,8 @@ __all__ = [
     "ReferenceViolation",
     "Refs",
     "Repository",
+    "Retention",
+    "RetentionLoop",
     "Run",
     "RunAccessPolicy",
     "RunCancelled",

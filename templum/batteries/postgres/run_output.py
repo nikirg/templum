@@ -4,23 +4,18 @@ from typing import Any
 from uuid import UUID
 
 from templum.batteries.postgres.database import PostgresDatabase
+from templum.batteries.postgres.metadata import PROGRESS_STEPS, STREAM_CHUNKS
 from templum.batteries.postgres.queries import (
     AppendOutput,
-    CreateOutputIndex,
-    CreateOutputTable,
-    LockName,
+    DeleteOutput,
     ReadOutput,
 )
-from templum.batteries.postgres.rows import decode, encode
 from templum.runtime.clock import utc_now
 from templum.runtime.runs.output.base import (
     BaseRunOutputStore,
     ProgressStep,
     RunOutputPage,
 )
-
-_PROGRESS_STEPS = "run_progress_steps"
-_STREAM_CHUNKS = "run_stream_chunks"
 
 
 class PostgresRunOutputStore(BaseRunOutputStore):
@@ -36,24 +31,23 @@ class PostgresRunOutputStore(BaseRunOutputStore):
     ) -> None:
         self._database = database
         self._poll_interval = poll_interval
-        self._tables_created = False
 
     async def append_progress_steps(
         self, run_id: UUID, steps: list[ProgressStep]
     ) -> None:
         await self._append(
-            _PROGRESS_STEPS, run_id, [step.model_dump(mode="json") for step in steps]
+            PROGRESS_STEPS, run_id, [step.model_dump(mode="json") for step in steps]
         )
 
     async def append_stream_chunks(
         self, run_id: UUID, chunks: list[dict[str, Any]]
     ) -> None:
-        await self._append(_STREAM_CHUNKS, run_id, chunks)
+        await self._append(STREAM_CHUNKS, run_id, chunks)
 
     async def read_progress_steps(
         self, run_id: UUID, after: int, wait: timedelta | None = None
     ) -> RunOutputPage[ProgressStep]:
-        items = await self._read(_PROGRESS_STEPS, run_id, after, wait)
+        items = await self._read(PROGRESS_STEPS, run_id, after, wait)
         return RunOutputPage(
             items=[ProgressStep.model_validate(item) for item in items],
             next=after + len(items),
@@ -62,24 +56,28 @@ class PostgresRunOutputStore(BaseRunOutputStore):
     async def read_stream_chunks(
         self, run_id: UUID, after: int, wait: timedelta | None = None
     ) -> RunOutputPage[dict[str, Any]]:
-        items = await self._read(_STREAM_CHUNKS, run_id, after, wait)
+        items = await self._read(STREAM_CHUNKS, run_id, after, wait)
         return RunOutputPage(items=items, next=after + len(items))
+
+    async def delete_outputs(self, run_ids: list[UUID]) -> None:
+        if not run_ids:
+            return
+        for table in (PROGRESS_STEPS, STREAM_CHUNKS):
+            await self._database.pool.execute(str(DeleteOutput(table=table)), run_ids)
 
     async def _append(
         self, table: str, run_id: UUID, items: list[dict[str, Any]]
     ) -> None:
         if not items:
             return
-        await self._create_tables()
         await self._database.pool.executemany(
             str(AppendOutput(table=table)),
-            [(run_id, encode(item)) for item in items],
+            [(run_id, item) for item in items],
         )
 
     async def _read(
         self, table: str, run_id: UUID, after: int, wait: timedelta | None
     ) -> list[dict[str, Any]]:
-        await self._create_tables()
         deadline = utc_now() + (wait or timedelta())
         while True:
             rows = await self._database.pool.fetch(
@@ -89,18 +87,5 @@ class PostgresRunOutputStore(BaseRunOutputStore):
             )
             left = deadline - utc_now()
             if rows or left <= timedelta():
-                return [decode(row["item"]) for row in rows]
+                return [row["item"] for row in rows]
             await asyncio.sleep(min(left, self._poll_interval).total_seconds())
-
-    async def _create_tables(self) -> None:
-        if self._tables_created:
-            return
-        async with (
-            self._database.pool.acquire() as connection,
-            connection.transaction(),
-        ):
-            await connection.execute(str(LockName()), _PROGRESS_STEPS)
-            for table in (_PROGRESS_STEPS, _STREAM_CHUNKS):
-                await connection.execute(str(CreateOutputTable(table=table)))
-                await connection.execute(str(CreateOutputIndex(table=table)))
-        self._tables_created = True

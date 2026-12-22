@@ -2,13 +2,14 @@ import inspect
 import re
 from abc import ABC, ABCMeta
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, ClassVar, get_origin
+from typing import TYPE_CHECKING, Any, ClassVar, get_args, get_origin
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 from pydantic._internal._model_construction import ModelMetaclass
 
 from templum.runtime.entities.author import Author
+from templum.runtime.entities.retention import Retention
 
 
 class EntityMeta(ModelMetaclass, ABCMeta):
@@ -31,7 +32,7 @@ ENTITY_SYSTEM_FIELDS = frozenset(
 
 
 # Settings of an entity class; a field with one of these names would hide it.
-_CLASS_SETTINGS = frozenset({"entity_name", "handlers_allowed"})
+_CLASS_SETTINGS = frozenset({"entity_name", "handlers_allowed", "retention"})
 
 
 class Entity(BaseModel, ABC, metaclass=EntityMeta):
@@ -39,10 +40,12 @@ class Entity(BaseModel, ABC, metaclass=EntityMeta):
 
     ``entity_name`` is the class name in snake case unless the class passes
     ``entity_name=``; it names the entity in runs, tables and the api.
+    ``retention=`` deletes entities once they are old (``Retention``).
     """
 
     entity_name: ClassVar[str]
     handlers_allowed: ClassVar[bool]
+    retention: ClassVar[Retention | None] = None
 
     id: UUID = Field(default_factory=uuid4)
     created_at: datetime | None = None
@@ -51,9 +54,15 @@ class Entity(BaseModel, ABC, metaclass=EntityMeta):
     updated_by: Author | None = None
 
     def __init_subclass__(
-        cls, *, entity_name: str | None = None, **kwargs: Any
+        cls,
+        *,
+        entity_name: str | None = None,
+        retention: Retention | None = None,
+        **kwargs: Any,
     ) -> None:
         super().__init_subclass__(**kwargs)
+        if retention is not None:
+            cls.retention = retention
         fields = {
             name
             for name, annotation in inspect.get_annotations(cls).items()
@@ -67,6 +76,35 @@ class Entity(BaseModel, ABC, metaclass=EntityMeta):
         cls.entity_name = (
             entity_name or _CAPITAL_LETTER_INSIDE.sub("_", cls.__name__).lower()
         )
+
+    @classmethod
+    def __pydantic_init_subclass__(cls, **kwargs: Any) -> None:
+        super().__pydantic_init_subclass__(**kwargs)
+        if cls.retention is not None:
+            _check_retention(cls, cls.retention)
+
+
+def _check_retention(entity_type: type[Entity], retention: Retention) -> None:
+    fields = entity_type.model_fields
+    by = fields.get(retention.by)
+    if by is None or _moment_type(by.annotation) is not datetime:
+        raise TypeError(
+            f"{entity_type.__name__}: retention by {retention.by!r} needs a "
+            "datetime field"
+        )
+    if unknown := sorted(
+        key for key in retention.where if key.partition(".")[0] not in fields
+    ):
+        raise TypeError(
+            f"{entity_type.__name__}: retention where names no fields "
+            f"{', '.join(unknown)}"
+        )
+
+
+def _moment_type(annotation: Any) -> Any:
+    """``datetime`` of ``datetime`` and ``datetime | None``."""
+    members = [m for m in get_args(annotation) if m is not type(None)]
+    return members[0] if len(members) == 1 else annotation
 
 
 class DomainEntity(Entity):

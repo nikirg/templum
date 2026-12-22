@@ -33,6 +33,7 @@ hypercorn = [
 postgres = [
     "asyncpg>=0.32.0",
     "llmcast>=0.3.0",
+    "sqlalchemy>=2.0.36",
 ]
 redis = [
     "redis>=5.2.0",

@@ -5,6 +5,7 @@ from typing import Annotated, cast, get_args, get_origin
 from fastapi import Depends, FastAPI, Request
 
 from templum.runtime.entities.access import Principal
+from templum.runtime.entities.retention_loop import RetentionLoop
 from templum.runtime.entities.service import EntityService
 from templum.runtime.http.authentication.base import BaseAuthenticator
 from templum.runtime.http.run_tracker import RunTracker
@@ -18,7 +19,9 @@ class DependencySetup(ABC):
     services (registering their handlers), the services routers get
     (``INJECTABLE``, an entity service as ``EntityService[Entity]``), and who
     the caller is. ``BaseAuthenticator``, ``RunTracker`` and ``RunService`` are
-    injectable in every setup.
+    injectable in every setup. ``retention_loop``: how expired entities and
+    finished runs are deleted; without it, by a ``RetentionLoop`` with its
+    defaults (finished runs are kept).
     """
 
     INJECTABLE: tuple[type, ...] = ()
@@ -26,6 +29,7 @@ class DependencySetup(ABC):
     run_service: RunService
     run_tracker: RunTracker
     authenticator: BaseAuthenticator
+    retention_loop: RetentionLoop | None = None
 
     async def init(self) -> None:
         pass

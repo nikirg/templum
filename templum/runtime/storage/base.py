@@ -3,9 +3,40 @@ from collections.abc import AsyncGenerator, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Any, ClassVar
 
 type Row = dict[str, Any]
+
+
+class ColumnType(StrEnum):
+    """What a column holds. ``JSON`` is for values with a structure of their
+    own (a nested model, a dict, a union of types), never for a field that is
+    a single value."""
+
+    TEXT = "text"
+    INTEGER = "integer"
+    FLOAT = "float"
+    DECIMAL = "decimal"
+    BOOLEAN = "boolean"
+    UUID = "uuid"
+    TIMESTAMP = "timestamp"
+    DATE = "date"
+    TIME = "time"
+    INTERVAL = "interval"
+    BYTES = "bytes"
+    JSON = "json"
+
+
+@dataclass(frozen=True, slots=True)
+class Column:
+    """A field of a table's rows; ``array``: a list of values of ``type``."""
+
+    name: str
+    type: ColumnType
+    nullable: bool = False
+    array: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -17,6 +48,30 @@ class RowReference:
     column: str
     target: str
     cascade: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class TableSchema:
+    """The columns of a table's rows (``id`` among them), the references they
+    hold and the columns to index, one tuple per index.
+
+    ``expire_after``: a database that expires rows itself
+    (``expires_rows``) deletes a row that long after its insert, or after
+    its last write with ``expire_on_update``; other databases leave it to
+    retention.
+    """
+
+    columns: tuple[Column, ...]
+    references: tuple[RowReference, ...] = ()
+    indexes: tuple[tuple[str, ...], ...] = ()
+    expire_after: timedelta | None = None
+    expire_on_update: bool = False
+
+    def column(self, name: str) -> Column:
+        for column in self.columns:
+            if column.name == name:
+                return column
+        raise ValueError(f"no column {name}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,13 +91,23 @@ class Has:
     value: Any
 
 
+@dataclass(frozen=True, slots=True)
+class Before:
+    """In ``where``: the field is earlier than ``moment``; an empty field
+    never is."""
+
+    moment: datetime
+
+
 class BaseTransaction(ABC):
     """One transaction of a ``BaseDatabase``: rows are read and written through it.
 
-    Rows are plain dicts with a string ``id``. ``where`` matches fields by
-    equality, or by ``AnyOf`` and ``Has``; a dotted key (``"author.run_id"``)
-    reaches into nested dicts. References declared for a table are checked
-    when the transaction commits: ``ReferenceViolation`` otherwise.
+    Rows are plain dicts keyed by the columns of the table's schema, ``id``
+    among them. ``where`` matches columns by equality, or by ``AnyOf`` and
+    ``Has`` and ``Before``; a dotted key (``"author.run_id"``) reaches into a ``JSON``
+    column. ``find`` returns rows by ``order_by``, empty values last, and rows
+    equal in it (or all rows, without it) by ``id``. References declared for a table are checked when the transaction
+    commits: ``ReferenceViolation`` otherwise.
     """
 
     def __init__(self) -> None:
@@ -67,6 +132,10 @@ class BaseTransaction(ABC):
 
     @abstractmethod
     async def delete(self, table: str, row_id: str) -> None: ...
+
+    @abstractmethod
+    async def delete_many(self, table: str, row_ids: list[str]) -> None:
+        """Delete the rows; missing ones are skipped."""
 
     @abstractmethod
     async def find(
@@ -105,18 +174,29 @@ class BaseDatabase(ABC):
     one for the current task, and every read, write and nested
     ``transaction()`` inside it joins that transaction instead of opening its
     own. Outside a transaction each call runs in a transaction of its own.
+
+    What a database guarantees: ``serializable`` — concurrent transactions
+    behave as if run one after another (runs need it); ``enforces_references``
+    — references between its own tables are checked at commit (else the
+    repository checks them at write); ``expires_rows`` — it deletes rows
+    after ``TableSchema.expire_after`` itself.
     """
+
+    serializable: ClassVar[bool] = True
+    enforces_references: ClassVar[bool] = True
+    expires_rows: ClassVar[bool] = False
 
     def __init__(self) -> None:
         self._current: ContextVar[BaseTransaction | None] = ContextVar(
             f"templum_transaction_{id(self)}", default=None
         )
-        # The references of each table, declared by its repository.
-        self.references: dict[str, tuple[RowReference, ...]] = {}
+        # The schema of each table, declared by its repository or service.
+        self.schemas: dict[str, TableSchema] = {}
 
-    def declare(self, table: str, references: Iterable[RowReference]) -> None:
-        """The references the rows of ``table`` hold, to be enforced."""
-        self.references[table] = tuple(references)
+    def declare(self, table: str, schema: TableSchema) -> None:
+        """The columns of ``table`` and the references its rows hold, to be
+        enforced; a table is used only once declared."""
+        self.schemas[table] = schema
 
     @abstractmethod
     async def _begin(self) -> BaseTransaction: ...
@@ -156,6 +236,10 @@ class BaseDatabase(ABC):
     async def delete(self, table: str, row_id: str) -> None:
         async with self.transaction() as transaction:
             await transaction.delete(table, row_id)
+
+    async def delete_many(self, table: str, row_ids: list[str]) -> None:
+        async with self.transaction() as transaction:
+            await transaction.delete_many(table, row_ids)
 
     async def find(
         self,

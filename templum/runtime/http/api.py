@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, FastAPI
 from starlette.types import Receive, Scope, Send
 
+from templum.runtime.entities.retention_loop import RetentionLoop
 from templum.runtime.http.dependencies import DependencyInjector, DependencySetup
 from templum.runtime.http.errors import install_error_handlers
 from templum.runtime.http.run_routes import run_router
@@ -22,9 +23,9 @@ class TemplumAPI:
     ``fastapi`` is the FastAPI app inside, open to the product: middleware,
     exception handlers and the rest are added to it as to any FastAPI app.
     Its lifespan is the api's: on startup it builds the setup, initializes
-    it and executes the handlers registered with its services, at most
-    ``replica_concurrency`` runs at a time; on shutdown it stops and disposes
-    it. So every worker of a server has a setup of its own.
+    it, executes the handlers registered with its services, at most
+    ``replica_concurrency`` runs at a time, and deletes what has expired
+    (``retention_loop``); on shutdown it stops and disposes it. So every worker of a server has a setup of its own.
 
     ``run_access`` decides who reaches which runs through ``/runs``; by
     default a caller reaches only the runs started by their own writes.
@@ -56,10 +57,15 @@ class TemplumAPI:
             await setup.init()
             try:
                 DependencyInjector(setup).inject(app)
+                retention_loop = setup.retention_loop or RetentionLoop(
+                    setup.run_service
+                )
                 await setup.run_service.start(replica_concurrency)
+                retention_loop.start()
                 try:
                     yield
                 finally:
+                    await retention_loop.stop()
                     await setup.run_service.stop()
             finally:
                 await setup.dispose()

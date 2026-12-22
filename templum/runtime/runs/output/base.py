@@ -65,3 +65,7 @@ class BaseRunOutputStore(ABC):
     async def read_stream_chunks(
         self, run_id: UUID, after: int, wait: timedelta | None = None
     ) -> RunOutputPage[dict[str, Any]]: ...
+
+    @abstractmethod
+    async def delete_outputs(self, run_ids: list[UUID]) -> None:
+        """Delete the progress steps and stream chunks of the runs."""

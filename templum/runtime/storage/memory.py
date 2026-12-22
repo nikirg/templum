@@ -2,56 +2,23 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Mapping
 from copy import deepcopy
+from datetime import datetime
 from typing import Any
-from uuid import UUID
 
+from templum.runtime.clock import utc_now
 from templum.runtime.storage.base import (
-    AnyOf,
     BaseDatabase,
     BaseTransaction,
-    Has,
     Row,
-    RowReference,
+    TableSchema,
 )
 from templum.runtime.storage.errors import ReferenceViolation
-
-_MISSING = object()
-
-
-def _value_at(row: Row, path: str) -> Any:
-    value: Any = row
-    for part in path.split("."):
-        if not isinstance(value, dict):
-            return _MISSING
-        value = value.get(part, _MISSING)
-    return value
+from templum.runtime.storage.matching import MISSING, matches, value_at
 
 
 def _id(value: Any) -> str | None:
     """A reference as the ids of rows are: a string."""
     return None if value is None else str(value)
-
-
-def _same(value: Any, wanted: Any) -> bool:
-    """Equal as Postgres compares them: an id as a UUID or as its text."""
-    if isinstance(value, UUID) or isinstance(wanted, UUID):
-        return str(value) == str(wanted)
-    return value == wanted
-
-
-def _matches(row: Row, where: Mapping[str, Any] | None) -> bool:
-    for path, wanted in (where or {}).items():
-        value = _value_at(row, path)
-        if isinstance(wanted, AnyOf):
-            if not any(_same(value, w) for w in wanted.values):
-                return False
-        elif isinstance(wanted, Has):
-            held = value if isinstance(value, list | tuple) else ()
-            if not any(_same(v, wanted.value) for v in held):
-                return False
-        elif not _same(value, wanted):
-            return False
-    return True
 
 
 class MemoryDatabase(BaseDatabase):
@@ -68,7 +35,7 @@ class MemoryDatabase(BaseDatabase):
 
     async def _begin(self) -> BaseTransaction:
         await self._lock.acquire()
-        return MemoryTransaction(self._tables, self._lock, self.references)
+        return MemoryTransaction(self._tables, self._lock, self.schemas)
 
 
 class MemoryTransaction(BaseTransaction):
@@ -78,12 +45,12 @@ class MemoryTransaction(BaseTransaction):
         self,
         tables: defaultdict[str, dict[str, Row]],
         lock: asyncio.Lock,
-        references: Mapping[str, tuple[RowReference, ...]],
+        schemas: Mapping[str, TableSchema],
     ) -> None:
         super().__init__()
         self._tables = tables
         self._lock = lock
-        self._references = references
+        self._schemas = schemas
         self._changes: dict[str, dict[str, Row | None]] = defaultdict(dict)
 
     def _rows(self, table: str) -> dict[str, Row]:
@@ -110,6 +77,10 @@ class MemoryTransaction(BaseTransaction):
     async def delete(self, table: str, row_id: str) -> None:
         self._changes[table][row_id] = None
 
+    async def delete_many(self, table: str, row_ids: list[str]) -> None:
+        for row_id in row_ids:
+            self._changes[table][str(row_id)] = None
+
     async def find(
         self,
         table: str,
@@ -120,23 +91,24 @@ class MemoryTransaction(BaseTransaction):
         limit: int | None = None,
         offset: int = 0,
     ) -> list[Row]:
-        rows = [row for row in self._rows(table).values() if _matches(row, where)]
+        rows = [row for row in self._rows(table).values() if matches(row, where)]
+        rows.sort(key=lambda row: str(row["id"]))
         if order_by is not None:
-            rows.sort(key=lambda row: _value_at(row, order_by), reverse=descending)
+            rows.sort(key=lambda row: value_at(row, order_by), reverse=descending)
         end = None if limit is None else offset + limit
         return deepcopy(rows[offset:end])
 
     async def count(self, table: str, where: Mapping[str, Any] | None = None) -> int:
-        return sum(_matches(row, where) for row in self._rows(table).values())
+        return sum(matches(row, where) for row in self._rows(table).values())
 
     async def count_by(
         self, table: str, field: str, where: Mapping[str, Any] | None = None
     ) -> dict[Any, int]:
         counted: dict[Any, int] = {}
         for row in self._rows(table).values():
-            if _matches(row, where):
-                value = _value_at(row, field)
-                key = None if value is _MISSING else value
+            if matches(row, where):
+                value = value_at(row, field)
+                key = None if value is MISSING else value
                 counted[key] = counted.get(key, 0) + 1
         return counted
 
@@ -165,8 +137,8 @@ class MemoryTransaction(BaseTransaction):
             deleted[table] |= {row_id for row_id, row in changes.items() if row is None}
         while True:
             more = False
-            for table, references in self._references.items():
-                for reference in references:
+            for table, schema in self._schemas.items():
+                for reference in schema.references:
                     if not reference.cascade or not deleted[reference.target]:
                         continue
                     for row_id, row in self._rows(table).items():
@@ -178,9 +150,11 @@ class MemoryTransaction(BaseTransaction):
                             more = True
             if not more:
                 break
-        for table, references in self._references.items():
+        for table, schema in self._schemas.items():
             written = {i for i, r in self._changes[table].items() if r is not None}
-            for reference in references:
+            for reference in schema.references:
+                if reference.target not in self._schemas:
+                    continue  # in another database: the repository checks it
                 left = self._rows(reference.target)
                 for row_id, row in self._rows(table).items():
                     named = _id(row.get(reference.column))
@@ -191,3 +165,63 @@ class MemoryTransaction(BaseTransaction):
                             f"{table} {row_id}: {reference.column} names "
                             f"{reference.target} {named}, which does not exist"
                         )
+
+
+class ExpiringMemoryDatabase(MemoryDatabase):
+    """A stand-in for ``RedisDatabase`` in tests and local runs, as Redis
+    behaves: rows expire after ``TableSchema.expire_after``, references are
+    not checked, and transactions are not counted serializable.
+    """
+
+    serializable = False
+    enforces_references = False
+    expires_rows = True
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._expires_at: dict[tuple[str, str], datetime] = {}
+
+    async def _begin(self) -> BaseTransaction:
+        await self._lock.acquire()
+        now = utc_now()
+        for key, moment in list(self._expires_at.items()):
+            if moment <= now:
+                table, row_id = key
+                self._tables[table].pop(row_id, None)
+                del self._expires_at[key]
+        return ExpiringMemoryTransaction(
+            self._tables, self._lock, self.schemas, self._expires_at
+        )
+
+
+class ExpiringMemoryTransaction(MemoryTransaction):
+    """Notes when each row it writes expires; checks no references."""
+
+    def __init__(
+        self,
+        tables: defaultdict[str, dict[str, Row]],
+        lock: asyncio.Lock,
+        schemas: Mapping[str, TableSchema],
+        expires_at: dict[tuple[str, str], datetime],
+    ) -> None:
+        super().__init__(tables, lock, schemas)
+        self._expires_at = expires_at
+
+    async def commit(self) -> None:
+        now = utc_now()
+        for table, changes in self._changes.items():
+            schema = self._schemas.get(table)
+            for row_id, row in changes.items():
+                key = (table, row_id)
+                if row is None:
+                    self._expires_at.pop(key, None)
+                elif (
+                    schema is not None
+                    and schema.expire_after is not None
+                    and (key not in self._expires_at or schema.expire_on_update)
+                ):
+                    self._expires_at[key] = now + schema.expire_after
+        await super().commit()
+
+    def _enforce_references(self) -> None:
+        pass

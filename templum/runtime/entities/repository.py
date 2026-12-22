@@ -1,5 +1,5 @@
-from collections.abc import Mapping
-from contextlib import AbstractAsyncContextManager
+from collections.abc import AsyncIterator, Mapping
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 from uuid import UUID
 
@@ -7,7 +7,18 @@ from templum.runtime.clock import utc_now
 from templum.runtime.entities.author import Author
 from templum.runtime.entities.entity import ENTITY_SYSTEM_FIELDS, Entity
 from templum.runtime.entities.errors import EntityBusy, EntityNotFound
-from templum.runtime.entities.references import row_references
+from templum.runtime.entities.owned_entities import (
+    Deleted,
+    delete_owned_elsewhere,
+    delete_owned_elsewhere_after_commit,
+    deleted_with,
+    forget,
+)
+from templum.runtime.entities.reference_checks import (
+    check_written_references,
+    refuse_unkeepable_references,
+)
+from templum.runtime.entities.table import entity_table_schema, expires_as_rows
 from templum.runtime.entities.writes import WriteOptions, WriteResult
 from templum.runtime.runs.run import WriteOperation
 from templum.runtime.runs.service import RunService
@@ -22,6 +33,15 @@ class Repository[TEntity: Entity]:
     write by a user (any author but a run) to an entity a handler is running
     on is refused with ``EntityBusy``; runs write freely, one after another.
     ``update`` takes the whole entity and finds the changed fields itself.
+
+    The entity may live in another database than the runs (Redis next to
+    Postgres): a write then opens the runs' transaction around its own, so
+    a write that fails starts no runs, and a commit of the runs that fails
+    after the write commits leaves the entity written without its runs.
+    References the database does not check itself (to another database, or
+    in one that checks none) are checked at write (``reference_checks``);
+    entities owned by an entity of another database are deleted after it
+    commits, and expire if that fails (``owned_entities``).
     """
 
     def __init__(
@@ -31,9 +51,20 @@ class Repository[TEntity: Entity]:
         run_service: RunService,
     ) -> None:
         self.entity_type = entity_type
-        self._database = database
+        self.database = database
         self.run_service = run_service
-        database.declare(self.entity_name, row_references(entity_type))
+        retention = entity_type.retention
+        if database.expires_rows and retention and not expires_as_rows(retention):
+            raise TypeError(
+                f"{type(database).__name__} expires {entity_type.__name__} by "
+                "itself: retention may only be by created_at or updated_at, "
+                "without where and run_handlers"
+            )
+        database.declare(self.entity_name, entity_table_schema(entity_type))
+        for other in run_service.repositories:
+            refuse_unkeepable_references(self, other)
+            refuse_unkeepable_references(other, self)
+        run_service.register_repository(self)
 
     @property
     def entity_name(self) -> str:
@@ -41,11 +72,13 @@ class Repository[TEntity: Entity]:
 
     def transaction(self) -> AbstractAsyncContextManager[BaseTransaction]:
         """Join the current transaction or open one: writes inside commit or
-        roll back together, across repositories of the same database."""
-        return self._database.transaction()
+        roll back together, across repositories of the same database. In
+        another database than the runs, the runs' transaction is opened
+        around it, so the runs of a write that rolls back are not kept."""
+        return self._writing()
 
     async def get(self, entity_id: UUID) -> TEntity | None:
-        row = await self._database.get(self.entity_name, str(entity_id))
+        row = await self.database.get(self.entity_name, str(entity_id))
         return self.entity_type.model_validate(row) if row is not None else None
 
     async def get_existing(self, entity_id: UUID) -> TEntity:
@@ -63,20 +96,32 @@ class Repository[TEntity: Entity]:
         offset: int = 0,
     ) -> list[TEntity]:
         """Entities whose fields equal ``where``, oldest first."""
-        rows = await self._database.find(
+        rows = await self.database.find(
             self.entity_name, where, order_by="created_at", limit=limit, offset=offset
         )
         return [self.entity_type.model_validate(row) for row in rows]
 
     async def count(self, where: Mapping[str, Any] | None = None) -> int:
         """How many entities ``where`` matches, counted by the database."""
-        return await self._database.count(self.entity_name, where)
+        return await self.database.count(self.entity_name, where)
 
     async def count_by(
         self, field: str, where: Mapping[str, Any] | None = None
     ) -> dict[Any, int]:
         """How many entities ``where`` matches for each value of ``field``."""
-        return await self._database.count_by(self.entity_name, field, where)
+        return await self.database.count_by(self.entity_name, field, where)
+
+    @asynccontextmanager
+    async def _writing(self) -> AsyncIterator[BaseTransaction]:
+        """The transaction of a write: inside the runs' transaction."""
+        async with (
+            self.run_service.transaction(),
+            self.database.transaction() as transaction,
+        ):
+            yield transaction
+
+    def _in_transaction(self) -> bool:
+        return self.database.current_transaction() is not None
 
     async def create(
         self, entity: TEntity, author: Author, options: WriteOptions | None = None
@@ -90,7 +135,8 @@ class Repository[TEntity: Entity]:
                 "updated_by": author,
             }
         )
-        async with self._database.transaction() as transaction:
+        await check_written_references(self, created, None)
+        async with self._writing() as transaction:
             await transaction.insert(self.entity_name, _row(created))
             runs = await self.run_service.create_runs(
                 created, WriteOperation.CREATED, [], author, options or WriteOptions()
@@ -100,7 +146,7 @@ class Repository[TEntity: Entity]:
     async def update(
         self, entity: TEntity, author: Author, options: WriteOptions | None = None
     ) -> WriteResult[TEntity]:
-        async with self._database.transaction() as transaction:
+        async with self._writing() as transaction:
             stored = await self.get_existing(entity.id)
             changed_fields = [
                 name
@@ -111,6 +157,7 @@ class Repository[TEntity: Entity]:
             if not changed_fields:
                 return WriteResult(item=stored, runs=[])
             await self._refuse_user_write_while_running(entity.id, author)
+            await check_written_references(self, entity, changed_fields)
             updated = entity.model_copy(
                 update={
                     "created_at": stored.created_at,
@@ -132,14 +179,55 @@ class Repository[TEntity: Entity]:
     async def delete(
         self, entity_id: UUID, author: Author, options: WriteOptions | None = None
     ) -> WriteResult[TEntity]:
-        async with self._database.transaction() as transaction:
+        nested = self._in_transaction()
+        async with self._writing() as transaction:
             stored = await self.get_existing(entity_id)
             await self._refuse_user_write_while_running(entity_id, author)
+            owned = await deleted_with(self, [entity_id])
             await transaction.delete(self.entity_name, str(entity_id))
             runs = await self.run_service.create_runs(
                 stored, WriteOperation.DELETED, [], author, options or WriteOptions()
             )
+            await forget(owned)
+            deleted: Deleted = [(self, [entity_id]), *owned]
+            if nested:
+                delete_owned_elsewhere_after_commit(transaction, deleted)
+        if not nested:
+            await delete_owned_elsewhere(deleted)
         return WriteResult(item=stored, runs=runs)
+
+    async def delete_quietly(
+        self,
+        where: Mapping[str, Any],
+        *,
+        order_by: str = "created_at",
+        limit: int | None = None,
+        skip_busy: bool = False,
+    ) -> int:
+        """Delete the entities ``where`` matches (the first ``limit`` by
+        ``order_by``) with what they own, without runs or write hooks; how
+        many were deleted. ``skip_busy``: leave those a handler is running
+        on. For retention and for entities owned by one deleted in another
+        database."""
+        nested = self._in_transaction()
+        async with self._writing() as transaction:
+            rows = await transaction.find(
+                self.entity_name, where, order_by=order_by, limit=limit
+            )
+            ids = [row["id"] for row in rows]
+            if skip_busy:
+                busy = await self.run_service.entities_with_running_runs(
+                    self.entity_name, ids
+                )
+                ids = [row_id for row_id in ids if str(row_id) not in busy]
+            deleted: Deleted = [(self, ids), *await deleted_with(self, ids)]
+            await transaction.delete_many(self.entity_name, ids)
+            await forget(deleted)
+            if nested:
+                delete_owned_elsewhere_after_commit(transaction, deleted)
+        if not nested:
+            await delete_owned_elsewhere(deleted)
+        return len(ids)
 
     async def _refuse_user_write_while_running(
         self, entity_id: UUID, author: Author

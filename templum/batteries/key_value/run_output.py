@@ -60,6 +60,11 @@ class KeyValueRunOutputStore(BaseRunOutputStore):
         items = await self._read(self._key(run_id, "stream_chunks"), after, wait)
         return RunOutputPage(items=items, next=after + len(items))
 
+    async def delete_outputs(self, run_ids: list[UUID]) -> None:
+        for run_id in run_ids:
+            await self._store.delete(self._key(run_id, "progress_steps"))
+            await self._store.delete(self._key(run_id, "stream_chunks"))
+
     def _key(self, run_id: UUID, output: str) -> str:
         return f"{self._key_prefix}:{run_id}:{output}"
 

@@ -3,10 +3,15 @@ import logging
 import random
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import (
+    AbstractAsyncContextManager,
+    ExitStack,
+    contextmanager,
+    suppress,
+)
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ValidationError
@@ -41,14 +46,21 @@ from templum.runtime.runs.output.base import (
     RunOutputPage,
 )
 from templum.runtime.runs.processing import EntityHandlerState, EntityProcessing
-from templum.runtime.runs.run import Run, RunStatus, WriteOperation
-from templum.runtime.storage.base import BaseDatabase, BaseTransaction
+from templum.runtime.runs.run import (
+    FINISHED_RUN_STATUSES,
+    Run,
+    RunStatus,
+    WriteOperation,
+)
+from templum.runtime.runs.tables import HANDLER_STATES, RUN_TABLE_SCHEMAS, RUNS
+from templum.runtime.storage.base import AnyOf, BaseDatabase, BaseTransaction, Before
 from templum.runtime.storage.errors import TransactionConflict
+
+if TYPE_CHECKING:
+    from templum.runtime.entities.repository import Repository
 
 logger = logging.getLogger("templum.runs")
 
-_RUNS = "runs"
-_HANDLER_STATES = "entity_handler_states"
 _CONFLICT_ATTEMPTS = 5
 _RETRYABLE_STATUSES = frozenset(
     {RunStatus.FAILED, RunStatus.CANCELLED, RunStatus.EXPIRED}
@@ -97,12 +109,20 @@ class RunService:
         output_flush_interval: timedelta = timedelta(milliseconds=200),
         observers: Sequence[BaseRunObserver] = (),
     ) -> None:
+        if not database.serializable:
+            raise TypeError(
+                f"runs need a serializable database; {type(database).__name__} "
+                "is not: keep runs with the entities in Postgres"
+            )
         self._database = database
+        for table, schema in RUN_TABLE_SCHEMAS.items():
+            database.declare(table, schema)
         self._observers = tuple(observers)
         self._output_store = output_store
         self._lease_duration = lease_duration
         self._poll_interval = poll_interval
         self._output_flush_interval = output_flush_interval
+        self._repositories: dict[str, Repository[Any]] = {}
         self._handlers: dict[str, BaseEntityHandler[Any]] = {}
         self._write_hooks: list[BaseWriteHook] = []
         self._executions: dict[UUID, _Execution] = {}
@@ -127,6 +147,22 @@ class RunService:
                     f"allow handlers, so {handler_class} cannot react to it"
                 )
             self._handlers[handler_class] = handler
+
+    def transaction(self) -> AbstractAsyncContextManager[BaseTransaction]:
+        """Join or open a transaction of the database of the runs."""
+        return self._database.transaction()
+
+    def register_repository(self, repository: "Repository[Any]") -> None:
+        """Know where each entity is stored: for references between
+        databases, owned entities and retention."""
+        self._repositories[repository.entity_name] = repository
+
+    def repository_of(self, entity_name: str) -> "Repository[Any] | None":
+        return self._repositories.get(entity_name)
+
+    @property
+    def repositories(self) -> list["Repository[Any]"]:
+        return list(self._repositories.values())
 
     def register_write_hooks(self, hooks: list[BaseWriteHook]) -> None:
         """Call the hooks on every write of every entity, in the write's
@@ -193,7 +229,7 @@ class RunService:
                         transaction, handler, entity, run
                     )
                 else:
-                    await transaction.insert(_RUNS, _run_row(run))
+                    await transaction.insert(RUNS, _run_row(run))
                     await self._save_handler_state(transaction, run, make_latest=True)
                 runs.append(run)
             if runs:
@@ -219,7 +255,7 @@ class RunService:
         run = run.model_copy(
             update={"status": RunStatus.RUNNING, "attempts": 1, "started_at": utc_now()}
         )
-        await transaction.insert(_RUNS, _run_row(run))
+        await transaction.insert(RUNS, _run_row(run))
         buffer = RunOutputBuffer(
             run.id, self._output_store, self._output_flush_interval
         )
@@ -238,7 +274,7 @@ class RunService:
             finally:
                 await buffer.flush()
             finished = _finished(run, outcome)
-            await transaction.replace(_RUNS, _run_row(finished))
+            await transaction.replace(RUNS, _run_row(finished))
             await self._save_handler_state(transaction, finished, make_latest=True)
             self._report_finished(finished)
         return finished
@@ -269,7 +305,7 @@ class RunService:
         author: Author,
     ) -> None:
         rows = await transaction.find(
-            _RUNS, {"handler_class": handler_class, "entity_id": entity_id}
+            RUNS, {"handler_class": handler_class, "entity_id": entity_id}
         )
         for row in rows:
             run = Run.model_validate(row)
@@ -282,7 +318,7 @@ class RunService:
                         "finished_at": utc_now(),
                     }
                 )
-                await transaction.replace(_RUNS, _run_row(cancelled))
+                await transaction.replace(RUNS, _run_row(cancelled))
                 await self._save_handler_state(transaction, cancelled)
             elif run.status == RunStatus.RUNNING and not run.cancel_requested:
                 await self._request_cancel(transaction, run, author)
@@ -293,7 +329,7 @@ class RunService:
         updated = run.model_copy(
             update={"cancel_requested": True, "cancel_requested_by": author}
         )
-        await transaction.replace(_RUNS, _run_row(updated))
+        await transaction.replace(RUNS, _run_row(updated))
         transaction.after_commit(lambda: self._signal_cancel(run.id))
         return updated
 
@@ -307,7 +343,7 @@ class RunService:
         """Record the run's status as the handler's state for the entity —
         only when the run is the latest one, or becomes it."""
         state_id = f"{run.entity_name}:{run.entity_id}:{run.handler_class}"
-        current = await transaction.get(_HANDLER_STATES, state_id)
+        current = await transaction.get(HANDLER_STATES, state_id)
         if current is not None and current["last_run_id"] != run.id and not make_latest:
             return
         state = EntityHandlerState(
@@ -319,7 +355,7 @@ class RunService:
             updated_at=utc_now(),
         )
         await transaction.replace(
-            _HANDLER_STATES, {"id": state_id, **state.model_dump()}
+            HANDLER_STATES, {"id": state_id, **state.model_dump()}
         )
 
     # Entity side: what the repository and the api ask about an entity
@@ -328,7 +364,7 @@ class RunService:
         """Whether a handler is running on the entity right now; a sleeping
         run does not count."""
         rows = await self._database.find(
-            _RUNS,
+            RUNS,
             {
                 "entity_name": entity_name,
                 "entity_id": entity_id,
@@ -339,11 +375,57 @@ class RunService:
         )
         return bool(rows)
 
+    async def entities_with_running_runs(
+        self, entity_name: str, entity_ids: list[Any]
+    ) -> set[str]:
+        """The ids (as text) of the entities a handler is running on."""
+        if not entity_ids:
+            return set()
+        rows = await self._database.find(
+            RUNS,
+            {
+                "entity_name": entity_name,
+                "entity_id": AnyOf(entity_ids),
+                "status": RunStatus.RUNNING,
+                "sleeping_until": None,
+            },
+        )
+        return {str(row["entity_id"]) for row in rows}
+
+    async def forget_entities(self, entity_name: str, entity_ids: list[Any]) -> None:
+        """Delete what the handlers did with deleted entities; their runs stay
+        until ``RetentionLoop`` deletes them as finished runs."""
+        if not entity_ids:
+            return
+        rows = await self._database.find(
+            HANDLER_STATES,
+            {"entity_name": entity_name, "entity_id": AnyOf(entity_ids)},
+        )
+        await self._database.delete_many(HANDLER_STATES, [row["id"] for row in rows])
+
+    async def delete_finished_runs(self, finished_before: datetime, limit: int) -> int:
+        """Delete up to ``limit`` runs finished before ``finished_before``,
+        with their outputs; how many were deleted."""
+        async with self._database.transaction() as transaction:
+            rows = await transaction.find(
+                RUNS,
+                {
+                    "status": AnyOf(FINISHED_RUN_STATUSES),
+                    "finished_at": Before(finished_before),
+                },
+                order_by="finished_at",
+                limit=limit,
+            )
+            run_ids = [row["id"] for row in rows]
+            await transaction.delete_many(RUNS, run_ids)
+        await self._output_store.delete_outputs([UUID(str(i)) for i in run_ids])
+        return len(run_ids)
+
     async def get_processing(
         self, entity_name: str, entity_id: UUID
     ) -> EntityProcessing:
         rows = await self._database.find(
-            _HANDLER_STATES, {"entity_name": entity_name, "entity_id": entity_id}
+            HANDLER_STATES, {"entity_name": entity_name, "entity_id": entity_id}
         )
         return EntityProcessing.of_states(
             [EntityHandlerState.model_validate(row) for row in rows]
@@ -443,7 +525,7 @@ class RunService:
             now = utc_now()
             blocked: set[tuple[str, UUID]] = set()
             running_by_handler: Counter[str] = Counter()
-            for row in await transaction.find(_RUNS, {"status": RunStatus.RUNNING}):
+            for row in await transaction.find(RUNS, {"status": RunStatus.RUNNING}):
                 run = Run.model_validate(row)
                 lease_expired = run.lease_until is not None and run.lease_until < now
                 if lease_expired and run.id not in self._executions:
@@ -453,7 +535,7 @@ class RunService:
                 if run.sleeping_until is None:
                     running_by_handler[run.handler_class] += 1
             queued = await transaction.find(
-                _RUNS, {"status": RunStatus.QUEUED}, order_by="created_at"
+                RUNS, {"status": RunStatus.QUEUED}, order_by="created_at"
             )
             for row in queued:
                 run = Run.model_validate(row)
@@ -461,7 +543,7 @@ class RunService:
                     expired = _finished(
                         run, _Outcome(RunStatus.EXPIRED, error="not started in time")
                     )
-                    await transaction.replace(_RUNS, _run_row(expired))
+                    await transaction.replace(RUNS, _run_row(expired))
                     await self._save_handler_state(transaction, expired)
                     continue
                 key = (run.handler_class, run.entity_id)
@@ -485,7 +567,7 @@ class RunService:
                         "started_at": now,
                     }
                 )
-                await transaction.replace(_RUNS, _run_row(leased))
+                await transaction.replace(RUNS, _run_row(leased))
                 await self._save_handler_state(transaction, leased)
                 return leased
         return None
@@ -513,7 +595,7 @@ class RunService:
                     error="interrupted: the replica running it stopped",
                 ),
             )
-        await transaction.replace(_RUNS, _run_row(interrupted))
+        await transaction.replace(RUNS, _run_row(interrupted))
         await self._save_handler_state(transaction, interrupted)
         transaction.after_commit(self._notify_work_available)
 
@@ -551,7 +633,7 @@ class RunService:
                 logger.info("run ended %s", outcome.status)
         except asyncio.CancelledError:
             async with self._database.transaction() as transaction:
-                row = await transaction.get(_RUNS, str(run.id))
+                row = await transaction.get(RUNS, str(run.id))
                 if row is not None and row["status"] == RunStatus.RUNNING:
                     await self._interrupt(transaction, Run.model_validate(row))
             raise
@@ -602,11 +684,11 @@ class RunService:
 
     async def _finish_once(self, run_id: UUID, outcome: _Outcome) -> None:
         async with self._database.transaction() as transaction:
-            row = await transaction.get(_RUNS, str(run_id))
+            row = await transaction.get(RUNS, str(run_id))
             if row is None or row["status"] != RunStatus.RUNNING:
                 return
             finished = _finished(Run.model_validate(row), outcome)
-            await transaction.replace(_RUNS, _run_row(finished))
+            await transaction.replace(RUNS, _run_row(finished))
             await self._save_handler_state(transaction, finished)
             transaction.after_commit(self._notify_work_available)
 
@@ -618,7 +700,7 @@ class RunService:
             await asyncio.sleep(self._poll_interval.total_seconds())
             try:
                 async with self._database.transaction() as transaction:
-                    row = await transaction.get(_RUNS, str(execution.run.id))
+                    row = await transaction.get(RUNS, str(execution.run.id))
                     if row is None or row["status"] != RunStatus.RUNNING:
                         return
                     run = Run.model_validate(row)
@@ -627,7 +709,7 @@ class RunService:
                         extended = run.model_copy(
                             update={"lease_until": now + self._lease_duration}
                         )
-                        await transaction.replace(_RUNS, _run_row(extended))
+                        await transaction.replace(RUNS, _run_row(extended))
                         extended_at = now
                 if run.cancel_requested:
                     execution.cancel_requested.set()
@@ -664,17 +746,17 @@ class RunService:
         self, run_id: UUID, moment: datetime | None
     ) -> None:
         async with self._database.transaction() as transaction:
-            row = await transaction.get(_RUNS, str(run_id))
+            row = await transaction.get(RUNS, str(run_id))
             if row is None:
                 return
             run = Run.model_validate(row).model_copy(update={"sleeping_until": moment})
-            await transaction.replace(_RUNS, _run_row(run))
+            await transaction.replace(RUNS, _run_row(run))
             transaction.after_commit(self._notify_work_available)
 
     # Reading and control: what clients see
 
     async def get(self, run_id: UUID) -> Run:
-        row = await self._database.get(_RUNS, str(run_id))
+        row = await self._database.get(RUNS, str(run_id))
         if row is None:
             raise RunNotFound(run_id)
         return Run.model_validate(row)
@@ -693,7 +775,7 @@ class RunService:
         while parents:
             parent_id = parents.pop()
             for row in await self._database.find(
-                _RUNS, {"author.run_id": parent_id}, order_by="created_at"
+                RUNS, {"author.run_id": parent_id}, order_by="created_at"
             ):
                 child = Run.model_validate(row)
                 tree.append(child)
@@ -715,7 +797,7 @@ class RunService:
         if entity_id is not None:
             where["entity_id"] = entity_id
         rows = await self._database.find(
-            _RUNS,
+            RUNS,
             where,
             order_by="created_at",
             descending=True,
@@ -737,7 +819,7 @@ class RunService:
     async def cancel(self, run_id: UUID, author: Author) -> Run:
         """Cancel a queued run, or ask a running one to stop."""
         async with self._database.transaction() as transaction:
-            row = await transaction.get(_RUNS, str(run_id))
+            row = await transaction.get(RUNS, str(run_id))
             if row is None:
                 raise RunNotFound(run_id)
             run = Run.model_validate(row)
@@ -745,7 +827,7 @@ class RunService:
                 run = _finished(run, _Outcome(RunStatus.CANCELLED)).model_copy(
                     update={"cancel_requested": True, "cancel_requested_by": author}
                 )
-                await transaction.replace(_RUNS, _run_row(run))
+                await transaction.replace(RUNS, _run_row(run))
                 await self._save_handler_state(transaction, run)
                 transaction.after_commit(self._notify_work_available)
             elif run.status == RunStatus.RUNNING and not run.cancel_requested:
@@ -756,7 +838,7 @@ class RunService:
         """Queue a failed, cancelled or expired run again, as the latest run of
         its handler for the entity."""
         async with self._database.transaction() as transaction:
-            row = await transaction.get(_RUNS, str(run_id))
+            row = await transaction.get(RUNS, str(run_id))
             if row is None:
                 raise RunNotFound(run_id)
             run = Run.model_validate(row)
@@ -777,7 +859,7 @@ class RunService:
                     "finished_at": None,
                 }
             )
-            await transaction.replace(_RUNS, _run_row(queued))
+            await transaction.replace(RUNS, _run_row(queued))
             await self._save_handler_state(transaction, queued, make_latest=True)
             transaction.after_commit(self._notify_work_available)
             return queued
@@ -786,11 +868,11 @@ class RunService:
         now = utc_now()
         queued = [
             Run.model_validate(row)
-            for row in await self._database.find(_RUNS, {"status": RunStatus.QUEUED})
+            for row in await self._database.find(RUNS, {"status": RunStatus.QUEUED})
         ]
         running = [
             Run.model_validate(row)
-            for row in await self._database.find(_RUNS, {"status": RunStatus.RUNNING})
+            for row in await self._database.find(RUNS, {"status": RunStatus.RUNNING})
         ]
         due_since = [run.not_before or run.created_at for run in queued]
         due_since = [moment for moment in due_since if moment <= now]

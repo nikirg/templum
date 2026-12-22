@@ -2,16 +2,16 @@
 
 ``collection_id: Ref[Collection]`` is a ``UUID`` that must name an existing
 collection; the database refuses to delete a collection still referenced.
-``collection_id: OwnedBy[Collection]`` is the same, but a document goes with
+``collection_id: OwnedBy[Collection]`` is the same, but the entity goes with
 its collection: deleting the collection deletes it in the same transaction,
 without running its handlers. ``collection_ids: Refs[Collection]`` lists
 several (a many-to-many relation); it is not enforced, only found by
 ``Has(id)``. Either may be optional: ``Ref[Collection] | None``.
 
 The database checks references when a transaction commits, so a child may be
-written before its parent within one. In Postgres a reference is a column of
-its own with an index and a foreign key; rows written before the reference
-was declared are not checked.
+written before its parent within one. In Postgres a reference is a ``uuid``
+column with an index and a foreign key; ``Refs`` is a ``uuid[]`` column with
+a gin index.
 """
 
 from dataclasses import dataclass

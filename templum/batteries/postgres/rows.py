@@ -1,4 +1,4 @@
-"""Rows as ``jsonb``: values are written so that they compare and sort in
+"""Values of ``jsonb`` columns: written so that they compare and sort in
 Postgres as they do in Python."""
 
 import json
@@ -7,14 +7,12 @@ from typing import Any
 
 from pydantic_core import to_jsonable_python
 
-from templum.runtime.storage.base import Row
-
 
 def encode(value: Any) -> str:
     return json.dumps(value, default=_encode_value)
 
 
-def decode(text: str) -> Row:
+def decode(text: str) -> Any:
     return json.loads(text)
 
 

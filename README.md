@@ -310,9 +310,27 @@ docker build -t shop . && docker run -p 8000:8000 shop   # the image sets UVICOR
 | `templum.batteries.jwt`        | `JwtAuthenticator`, `JwtConfig`: tokens of an identity provider checked by its JWKS (extra `templum[jwt]`) |
 | `templum.batteries.email`      | `BaseEmailSender`, `EmailMessage`, `SmtpEmailSender`, `FakeEmailSender`                 |
 | `templum.batteries.webhooks`   | subscriptions to writes of entities, signed POSTs (Standard Webhooks) with retries, ready-made `webhook_router` (extra `templum[webhooks]`) |
-| `templum.batteries.postgres`   | `PostgresDatabase`, `PostgresRunOutputStore`, `PostgresConfig` (extra `templum[postgres]`) |
+| `templum.batteries.postgres`   | `PostgresDatabase`, `PostgresRunOutputStore`, `PostgresConfig`, `sqlalchemy_metadata` for migrations (extra `templum[postgres]`) |
+| `templum.batteries.redis`      | `RedisDatabase`: entities written and read often, in Redis / Valkey / kvrocks next to Postgres (extra `templum[redis]`) |
 
-Entities refer to each other by fields: `payer_id: Ref[Payer]` names an existing payer, `bill_id: OwnedBy[Bill]` goes with its bill, `bill_ids: Refs[Bill]` lists several. Both databases enforce them at commit (`ReferenceViolation`, answered 422); in Postgres each is a column of its own with an index and a foreign key, added `NOT VALID`, so rows written before are left as they are. `count(where)` and `count_by(field, where)` count in the database, and `where` takes `AnyOf([...])` and `Has(x)`.
+Entities refer to each other by fields: `payer_id: Ref[Payer]` names an existing payer, `bill_id: OwnedBy[Bill]` goes with its bill, `bill_ids: Refs[Bill]` lists several. Both databases enforce them at commit (`ReferenceViolation`, answered 422); in Postgres each is a `uuid` column with an index and a foreign key. `count(where)` and `count_by(field, where)` count in the database, and `where` takes `AnyOf([...])` and `Has(x)`.
+
+Entities that are no longer needed are deleted by retention, declared on the class: `class ClaimCheck(DomainEntity, retention=Retention(keep=timedelta(days=30), by="created_at", where={"status": AnyOf(["done", "failed"])}))`. Every minute the api's `RetentionLoop` deletes expired entities in batches, quietly — without runs of `on_deleted` handlers and write hooks, unless `run_handlers=True`; entities a handler is running on wait for the next pass, owned entities go with them (with their handler states). Runs pile up on every write: a setup that sets `self.retention_loop = RetentionLoop(self.run_service, keep_finished_runs=timedelta(days=14))` deletes finished ones with their outputs. `RetentionLoop(run_service).delete_expired()` does one pass by hand (tests, scripts).
+
+An entity written and read very often (presence, typing, live counters) may live in Redis: `Repository(Presence, RedisDatabase(redis_client), run_service)`. It stays an ordinary entity with handlers, but with weaker guarantees: the runs of its writes stay in the run service's database (Postgres), whose transaction wraps the Redis one — a failed write starts no runs, a failed commit of the runs leaves the entity written without them. `find` and `count` use a sorted set of ids per value of the indexed columns (references, `created_at`, the moment of retention) and scan the table for other columns; `count_by` always reads the rows. Transactions are applied at once and lock nothing: of two writes of a row the later wins, its indexes with it. Ids score the moment their row expires, so the sets of a table written all the time hold only live rows. Rows found without `order_by` come by id, in Redis as in Postgres. Retention there is a Redis expiry (by `created_at` or `updated_at`, without `where`). References into Postgres are checked at write; entities `OwnedBy` a Postgres entity are deleted after it commits and must have a retention, so whatever a failed cleanup leaves expires. A Postgres entity cannot refer to one in Redis: the reference would outlive it. Redis entities are not listed in `sqlalchemy_metadata`. In tests and local runs `ExpiringMemoryDatabase` stands in for Redis.
+
+In Postgres every field of an entity is a column of its type: `str` → `text`, `int` → `bigint`, `Decimal` → `numeric`, `datetime` → `timestamptz`, an enum or a `Literal` → the type of its values, `list[str]` → `text[]`, `X | None` → a nullable column. Only a value with a structure of its own (a nested model, a `dict`, a union of types) is a `jsonb` column, and `where` reaches into it by a dotted key (`"billed_to.city"`). templum never changes the schema of the database: migrations are the product's, with Alembic or anything else. For Alembic, `sqlalchemy_metadata` gives the tables of the entities, runs and run outputs to autogenerate from:
+
+```python
+# migrations/env.py
+from templum.batteries.postgres import sqlalchemy_metadata
+
+target_metadata = sqlalchemy_metadata([Order, Payer, User])
+```
+
+A reference to an entity missing from the list is an error rather than a column that silently lost its foreign key; an entity kept in another database is named in `sqlalchemy_metadata([...], in_other_databases=[...])`. Every `find` ends its order with `id`: there are no hidden columns.
+
+Tests and local runs on an empty database call `await database.create_tables()` after the setup declares its repositories.
 
 The generated setup keeps data in memory: it is lost on restart. To keep it, use the Postgres battery in the setup: `PostgresDatabase(config.POSTGRES)` and `PostgresRunOutputStore(database)`, connected in the setup's `init` and closed in its `dispose`.
 

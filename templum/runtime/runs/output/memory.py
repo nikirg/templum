@@ -33,6 +33,11 @@ class MemoryRunOutputStore(BaseRunOutputStore):
             self._stream_chunks[run_id].extend(chunks)
             self._appended.notify_all()
 
+    async def delete_outputs(self, run_ids: list[UUID]) -> None:
+        for run_id in run_ids:
+            self._progress_steps.pop(run_id, None)
+            self._stream_chunks.pop(run_id, None)
+
     async def read_progress_steps(
         self, run_id: UUID, after: int, wait: timedelta | None = None
     ) -> RunOutputPage[ProgressStep]:
