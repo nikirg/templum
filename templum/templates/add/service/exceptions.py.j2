@@ -1,0 +1,10 @@
+"""Errors of the service {{ name }}.
+
+* One class for each thing a caller can do wrong.
+* The service raises them, {% if has_api %}the router turns them into HTTP answers{% elif has_setup %}a command turns them into messages{% else %}who uses the library catches them{% endif %}.
+* Errors of storage, such as `ItemAlreadyExists`, are caught in the service and
+  raised again as one of these.
+"""
+
+
+class {{ model }}NotFound(Exception): ...

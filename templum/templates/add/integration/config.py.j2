@@ -1,0 +1,13 @@
+"""Settings of the integration {{ name }}.
+
+{% if has_setup %}* A field of `Config` in `{{ root }}/config.py`, read from `{{ name | upper }}__URL` and so on.{% else %}* The app that uses the library fills it in: a library reads no env itself.{% endif %}
+* A setting that must be given has no default.
+"""
+
+from pydantic import BaseModel, SecretStr
+
+
+class {{ model }}Config(BaseModel):
+    URL: str
+    TOKEN: SecretStr
+    TIMEOUT_SECONDS: float = 10

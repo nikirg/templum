@@ -1,13 +1,11 @@
-from templum.batteries.health.router import health_router
-from templum.runtime.http import TemplumAPI
+from fastapi import FastAPI
+from templum.batteries.services.health.router import health_router
 
 from app.config import Config
 from app.setup import AppSetup
 
 config = Config()
+setup = AppSetup(config)
 
-api = TemplumAPI(
-    lambda: AppSetup(config),
-    routers=[health_router],
-    fastapi_options={"title": config.APP_NAME},
-)
+api = FastAPI(title=config.APP_NAME, lifespan=setup.lifespan)
+api.include_router(health_router)

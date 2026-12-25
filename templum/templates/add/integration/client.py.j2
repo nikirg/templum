@@ -1,0 +1,30 @@
+"""Calls of {{ name }}, an outside system.
+
+* It only translates: sends our models, returns our models and errors. It
+  decides nothing and knows no service; what to do with an answer, and when to
+  call again, is up to the service.
+* One method for each call the app makes. Every request has a timeout.
+* It keeps a connection open: open it in `init` and close it in `dispose`.
+  Otherwise write neither.
+* {% if has_setup %}`{{ root }}/setup.py`{% else %}The app that uses the library{% endif %} creates and registers it and passes it to services. Tests pass
+  a fake that inherits it.
+* A second implementation, and only then: an interface in `base.py`, and both
+  implementations in `impl/`.
+"""
+
+from templum import BaseService
+
+from {{ root }}.integrations.{{ name }}.config import {{ model }}Config
+from {{ root }}.integrations.{{ name }}.schemas import {{ model }}Request, {{ model }}Response
+
+
+class {{ model }}Client(BaseService):
+    """TODO: what the system does for the app."""
+
+    def __init__(self, config: {{ model }}Config) -> None:
+        self._config = config
+
+    async def send(self, request: {{ model }}Request) -> {{ model }}Response:
+        """TODO: name it after what it does. Raise ``{{ model }}Unavailable``
+        when there is no answer."""
+        raise NotImplementedError

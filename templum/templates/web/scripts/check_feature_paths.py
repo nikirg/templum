@@ -12,7 +12,7 @@ import sys
 
 FEATURE_ZONE = (
     "app/services/",
-    "app/clients/",
+    "app/integrations/",
     "app/setup.py",
     "app/api.py",
     "app/config.py",

@@ -1,0 +1,10 @@
+"""Errors of the integration {{ name }}.
+
+* The integration turns HTTP statuses, timeouts and errors of its library into these;
+  services never see the originals.
+* One class for each case a service treats in its own way.
+"""
+
+
+class {{ model }}Unavailable(Exception):
+    """It did not answer or failed; the same call may work later."""

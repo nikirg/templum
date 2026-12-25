@@ -1,5 +1,5 @@
 from templum import DependencySetup
-from templum.batteries.health import HealthChecks
+from templum.batteries.services.health import HealthChecks
 
 from app.config import Config
 
