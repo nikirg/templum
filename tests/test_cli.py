@@ -127,7 +127,7 @@ def test_empty_fails_if_exists(tmp_path: Path) -> None:
 # --- web ---
 
 
-def test_web_creates_scaffold_with_feature_zone(tmp_path: Path) -> None:
+def test_web_creates_scaffold(tmp_path: Path) -> None:
     with patch("templum.cli.subprocess.run", side_effect=_make_side_effect(tmp_path)):
         result = runner.invoke(app, ["web", "my-api", "--output-dir", str(tmp_path)])
 
@@ -138,10 +138,8 @@ def test_web_creates_scaffold_with_feature_zone(tmp_path: Path) -> None:
         "app/cli/main.py",
         "app/api.py",
         "app/config.py",
-        "app/setups/local.py",
-        "app/routers.py",
-        "app/domains/__init__.py",
-        "app/clients/__init__.py",
+        "app/setup.py",
+        "app/services/__init__.py",
         "tests/test_app.py",
         "scripts/check_feature_paths.py",
         ".github/workflows/checks.yml",
@@ -151,7 +149,7 @@ def test_web_creates_scaffold_with_feature_zone(tmp_path: Path) -> None:
     for rel in expected:
         assert (project / rel).exists(), f"Missing: {rel}"
     # Dependency injection and authentication come from the runtime.
-    for rel in ["app/main.py", "app/deps.py", "app/auth.py", "app/setups/base.py"]:
+    for rel in ["app/main.py", "app/deps.py", "app/auth.py"]:
         assert not (project / rel).exists(), f"Copied: {rel}"
 
 

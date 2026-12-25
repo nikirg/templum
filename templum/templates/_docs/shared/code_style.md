@@ -2,7 +2,7 @@
 
 | Item                | Convention                           | Example                           |
 | ------------------- | ------------------------------------ | --------------------------------- |
-| Classes             | `PascalCase`                         | `OrderService`, `RedisRepository` |
+| Classes             | `PascalCase`                         | `OrderService`, `OrderRepository` |
 | Functions / methods | `snake_case`                         | `create_order`, `get_order`       |
 | Files / modules     | `snake_case`                         | `router.py`, `repository.py`      |
 | Private attrs       | `_leading_underscore`                | `self._repository`                |
@@ -11,7 +11,7 @@
 
 Additional defaults:
 
-* Name interfaces by role, not by `Base`: `Repository`, `Publisher`, `Notifier`.
+* Name interfaces `Base<Role>` and keep them in `base.py`: `BaseNotifier`, `BaseRepository`.
 * Name implementations by backend or strategy: `RedisRepository`, `S3BlobStore`, `WebhookNotifier`.
 * Avoid vague names such as `Manager`, `Helper`, `Utils`, `Common`.
 * Prefer domain language over generic technical placeholders.
@@ -23,11 +23,11 @@ Additional defaults:
 Use modern Python typing consistently.
 
 ```python
-class Repository[K, V](ABC):
+class BaseStore[K, V](ABC):
     async def get(self, key: K) -> V | None: ...
 
 
-async def get_entity(entity_id: UUID) -> Entity | None: ...
+async def get_order(order_id: UUID) -> Order | None: ...
 ```
 
 Rules:
@@ -48,12 +48,12 @@ Use `async` when a function:
 Keep pure logic synchronous.
 
 ```python
-async def get_entity(self, entity_id: UUID) -> Entity | None:
-    return await self._repository.get(entity_id)
+async def get_order(self, order_id: UUID) -> Order | None:
+    return await self._repository.get(order_id)
 
 
-def _build_not_found_message(self, entity_id: UUID) -> str:
-    return f"Entity {entity_id} not found"
+def _build_not_found_message(self, order_id: UUID) -> str:
+    return f"Order {order_id} not found"
 ```
 
 Do not mark a function `async` only because it is called from async code.

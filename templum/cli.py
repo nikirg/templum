@@ -74,7 +74,7 @@ def web(
     output_dir: OutputDirOpt = Path("."),
     python: PythonOpt = "3.13",
 ) -> None:
-    """Generate a CLI app with the templum runtime and its api, named NAME."""
+    """Generate an api on the templum runtime, with its CLI, named NAME."""
     target = _init_project(name, output_dir, python)
 
     typer.echo("Copying scaffold...")

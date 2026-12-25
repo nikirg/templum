@@ -1,10 +1,8 @@
 """Fail when a change touches files outside the feature zone.
 
-A feature is one of a closed set of changes (an entity with its
-schemas, router and access policy, a handler, a query, a client, their tests, and
-their wiring in the setup and the router list), and each lives in known
-paths. A change outside them is not wrong by itself, but it is not a feature:
-it changes the framework of the product and needs an engineer's review.
+A feature is a service in a folder of its own, its tests and migrations, and
+its wiring in the setup and the api. A change outside them is not wrong by
+itself, but it is not a feature: an engineer has to review it.
 
 Usage: python scripts/check_feature_paths.py <base ref>   (default: origin/main)
 """
@@ -13,11 +11,12 @@ import subprocess
 import sys
 
 FEATURE_ZONE = (
-    "app/domains/",
-    "app/queries/",
+    "app/services/",
     "app/clients/",
-    "app/setups/local.py",
-    "app/routers.py",
+    "app/setup.py",
+    "app/api.py",
+    "app/config.py",
+    "migrations/",
     "tests/",
 )
 
