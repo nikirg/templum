@@ -22,7 +22,10 @@ class BaseRepository[T: BaseModel](ABC):
     async def create(self, item: T) -> None: ...
 
     @abstractmethod
-    async def update(self, item: T) -> None: ...
+    async def update(self, item: T) -> None:
+        """Write the whole item over the stored one; raise ``ItemNotFound``
+        when there is none."""
 
     @abstractmethod
-    async def delete(self, id: UUID) -> None: ...
+    async def delete(self, id: UUID) -> None:
+        """Deleting a missing item does nothing."""

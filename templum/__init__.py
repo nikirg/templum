@@ -8,6 +8,7 @@ from templum.runtime.object_storage.base import BaseObjectStorage
 from templum.runtime.object_storage.errors import ObjectNotFound
 from templum.runtime.queues.base import BaseQueue, Message
 from templum.runtime.repositories.base import BaseRepository
+from templum.runtime.repositories.errors import ItemNotFound
 
 __all__ = [
     "BackgroundLoop",
@@ -18,6 +19,7 @@ __all__ = [
     "BaseQueue",
     "BaseRepository",
     "DependencySetup",
+    "ItemNotFound",
     "LockBusy",
     "Message",
     "ObjectNotFound",
