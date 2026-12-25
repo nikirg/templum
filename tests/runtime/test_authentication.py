@@ -4,13 +4,14 @@ from typing import Annotated
 import pytest
 from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
-from pydantic import BaseModel
+from pydantic import BaseModel, SecretStr
 
 from templum import BaseDependency, DependencySetup
 from templum.runtime.http import (
     BaseTokenVerifier,
     DependencyInjector,
     InvalidToken,
+    StaticTokenVerifier,
     TemplumAPI,
 )
 
@@ -83,3 +84,14 @@ def test_openapi_describes_the_bearer_token(client: TestClient) -> None:
     schema = client.get("/openapi.json").json()
 
     assert schema["paths"]["/greeting"]["get"]["security"] == [{"HTTPBearer": []}]
+
+
+@pytest.mark.asyncio
+async def test_static_token_lets_in_only_itself() -> None:
+    owner = TokenClaims(user_name="local")
+    verifier = StaticTokenVerifier(SecretStr("secret"), owner)
+
+    assert await verifier.verify("secret") == owner
+    for wrong in ("", "secre", "пароль"):
+        with pytest.raises(InvalidToken):
+            await verifier.verify(wrong)
