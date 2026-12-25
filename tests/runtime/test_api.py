@@ -10,34 +10,27 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.types import ASGIApp
 from typer.testing import CliRunner
 
-from templum import MemoryDatabase, MemoryRunOutputStore, Principal, RunService
+from templum import BaseDependency, DependencySetup
 from templum.runtime.http import (
-    BaseAuthenticator,
-    DependencySetup,
-    RunTracker,
     TemplumAPI,
     UvicornConfig,
     serve_commands,
 )
 
 
-class AnyCaller(BaseAuthenticator):
-    async def authenticate(self, request: Request) -> Principal:
-        return Principal(user_id="test")
+class Lifecycle(BaseDependency):
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+
+    async def init(self) -> None:
+        self.calls.append("init")
+
+    async def dispose(self) -> None:
+        self.calls.append("dispose")
 
 
 class EmptySetup(DependencySetup):
-    def __init__(self) -> None:
-        self.run_service = RunService(MemoryDatabase(), MemoryRunOutputStore())
-        self.run_tracker = RunTracker(self.run_service)
-        self.authenticator = AnyCaller()
-        self.lifecycle: list[str] = []
-
-    async def init(self) -> None:
-        self.lifecycle.append("init")
-
-    async def dispose(self) -> None:
-        self.lifecycle.append("dispose")
+    pass
 
 
 class Tag(BaseHTTPMiddleware):
@@ -54,17 +47,18 @@ class Tag(BaseHTTPMiddleware):
 
 
 def test_api_initializes_and_disposes_its_setup_around_serving() -> None:
-    setups: list[EmptySetup] = []
+    lifecycle = Lifecycle()
 
-    def build_setup() -> EmptySetup:
-        setups.append(EmptySetup())
-        return setups[-1]
+    def build_setup() -> DependencySetup:
+        setup = EmptySetup()
+        setup.register(lifecycle)
+        return setup
 
     with TestClient(TemplumAPI(build_setup, [])) as client:
         assert client.get("/openapi.json").status_code == 200
-        assert setups[0].lifecycle == ["init"]
+        assert lifecycle.calls == ["init"]
 
-    assert [setup.lifecycle for setup in setups] == [["init", "dispose"]]
+    assert lifecycle.calls == ["init", "dispose"]
 
 
 def test_api_takes_fastapi_options_and_middleware_of_the_product() -> None:

@@ -35,7 +35,7 @@ def serve_commands(
     A server is installed with its extra: ``templum[uvicorn]``,
     ``templum[gunicorn]``, ``templum[hypercorn]``.
     """
-    commands = typer.Typer(help="Serve the api and execute runs.", no_args_is_help=True)
+    commands = typer.Typer(help="Serve the api.", no_args_is_help=True)
 
     @commands.command(name="uvicorn")
     def serve_with_uvicorn(
@@ -82,8 +82,6 @@ def serve_commands(
             proxy_headers=config.PROXY_HEADERS,
             forwarded_allow_ips=config.FORWARDED_ALLOW_IPS,
             timeout_keep_alive=config.TIMEOUT_KEEP_ALIVE,
-            # Leaves logging to the api, which labels lines written in runs.
-            log_config=None,
         )
 
     @commands.command(name="gunicorn")
