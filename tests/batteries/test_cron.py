@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from templum.batteries.scheduling import Cron
+from templum.batteries.services.scheduler.cron import Cron
 
 UTC_ZONE = ZoneInfo("UTC")
 
@@ -57,3 +57,13 @@ def test_missed_slots_collapse_into_the_latest() -> None:
 def test_invalid_expression_is_refused(expression: str) -> None:
     with pytest.raises(ValueError):
         Cron.parse(expression)
+
+
+def test_latest_slot_of_a_long_outage_is_found_at_once() -> None:
+    cron = Cron.parse("* * * * * *")
+
+    latest = cron.latest_slot_between(
+        at("2020-01-01T00:00:00"), at("2026-12-07T09:00:00"), UTC_ZONE
+    )
+
+    assert latest == at("2026-12-07T09:00:00")

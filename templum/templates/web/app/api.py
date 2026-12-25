@@ -1,16 +1,11 @@
-"""The api of the product: its FastAPI options and middleware. The routers
-are listed in ``app/routers.py``."""
-
-from templum.runtime.http import TemplumAPI
+from fastapi import FastAPI
+from templum.batteries.services.health.router import health_router
 
 from app.config import Config
-from app.routers import ROUTERS
+from app.setup import AppSetup
 
 config = Config()
+setup = AppSetup(config)
 
-api = TemplumAPI(
-    config.build_setup,
-    ROUTERS,
-    replica_concurrency=config.APP_REPLICA_CONCURRENCY,
-    fastapi_options={"title": config.APP_NAME},
-)
+api = FastAPI(title=config.APP_NAME, lifespan=setup.lifespan)
+api.include_router(health_router)

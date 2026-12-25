@@ -10,9 +10,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
       - run: uv sync --frozen
-      - run: uvx ruff check
-      - run: uvx ruff format --check
-      - run: uvx ty check
+      - run: uv run templum check --no-fix
       - run: uv run pytest
 
   feature-paths:

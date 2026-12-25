@@ -1,0 +1,32 @@
+"""The logic of {{ name }}.
+
+* `__init__` takes resources (a pool, a client) and other services from
+  {% if has_setup %}`{{ root }}/setup.py`{% else %}the app that uses the library{% endif %}, and creates the private parts:
+  `self._repository = PostgresRepository(pool, {{ model }})`.
+* Queries of its own go to `_repository.py`, into a class
+  `{{ model }}Repository(PostgresRepository[{{ model }}])`.
+* What must be started and stopped, such as a `BackgroundLoop`, goes to `init`
+  and `dispose`. Without it do not write them.
+{%- if main %}
+* It is a part of `{{ main_model }}Service`, which holds it as `{{ plural }}` and
+  calls its `init` and `dispose`. It never takes `{{ main_model }}Service`.
+{%- endif %}
+* No HTTP, no rights, no SQL, no config here.
+"""
+
+from uuid import UUID
+
+from templum import BaseService
+
+from {{ root }}.services.{{ package }}.schemas import {{ model }}, {{ model }}Create
+
+
+class {{ model }}Service(BaseService):
+    """TODO: what it is responsible for."""
+
+    async def get(self, {{ name }}_id: UUID) -> {{ model }}:
+        """Raise ``{{ model }}NotFound`` when there is none."""
+        raise NotImplementedError
+
+    async def create(self, data: {{ model }}Create) -> {{ model }}:
+        raise NotImplementedError

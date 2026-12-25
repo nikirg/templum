@@ -1,0 +1,64 @@
+# Development Guide
+
+{% include '_docs/' ~ kind ~ '.md' %}
+---
+
+{% include '_docs/services.md' %}
+{% if kind != 'lib' %}---
+
+{% include '_docs/setup.md' %}
+{% endif %}---
+
+{% include '_docs/storage.md' %}
+---
+
+{% include '_docs/background.md' %}
+{% if kind == 'web' %}---
+
+{% include '_docs/routers.md' %}
+---
+
+{% include '_docs/authentication.md' %}
+{% endif %}---
+
+{% include '_docs/configuration.md' %}
+---
+
+{% include '_docs/integrations.md' %}
+---
+
+{% include '_docs/testing.md' %}
+---
+
+{% include '_docs/adding.md' %}
+---
+
+{% include '_docs/logging.md' %}
+{% if kind == 'web' %}---
+
+## Running
+
+```bash
+uv run {{ project_name }} serve uvicorn --reload
+```
+{% elif kind == 'cli' %}
+---
+
+## Running
+
+```bash
+uv run {{ project_name }} --help
+```
+{% endif %}
+---
+
+{% include '_docs/shared/done.md' %}
+---
+
+{% include '_docs/shared/tooling.md' %}
+---
+
+{% include '_docs/shared/testing.md' %}
+---
+
+{% include '_docs/shared/code_style.md' %}

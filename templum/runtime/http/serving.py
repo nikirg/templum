@@ -1,18 +1,12 @@
 import importlib
 from collections.abc import Callable
-from typing import Annotated, Any
+from typing import Any
 
 import typer
+from fastapi import FastAPI
 from pydantic import BaseModel, ValidationError
 
-from templum.runtime.http.api import TemplumAPI
 from templum.runtime.http.servers import GunicornConfig, HypercornConfig, UvicornConfig
-
-Workers = Annotated[int | None, typer.Option(min=1, help="Processes serving the api.")]
-Binds = Annotated[
-    list[str] | None,
-    typer.Option("--bind", help="Address to listen on, HOST:PORT; repeat for several."),
-]
 
 
 def serve_commands(
@@ -23,7 +17,7 @@ def serve_commands(
     hypercorn: Callable[[], HypercornConfig] = HypercornConfig,
 ) -> typer.Typer:
     """The ``serve`` commands of a product's CLI: one per ASGI server, each
-    with the options of that server, all serving the ``TemplumAPI`` found at
+    with the options of that server, all serving the ``FastAPI`` app found at
     ``api_path`` (``"module:attribute"``). Every worker of a server imports
     it on its own, so the path is passed instead of the object.
 
@@ -35,30 +29,29 @@ def serve_commands(
     A server is installed with its extra: ``templum[uvicorn]``,
     ``templum[gunicorn]``, ``templum[hypercorn]``.
     """
-    commands = typer.Typer(help="Serve the api and execute runs.", no_args_is_help=True)
+    commands = typer.Typer(help="Serve the api.", no_args_is_help=True)
 
     @commands.command(name="uvicorn")
     def serve_with_uvicorn(
-        host: Annotated[
-            str | None, typer.Option(help="Interface to listen on.")
-        ] = None,
-        port: Annotated[
-            int | None, typer.Option(min=1, max=65535, help="Port to listen on.")
-        ] = None,
-        workers: Workers = None,
-        reload: Annotated[
-            bool | None, typer.Option(help="Restart on code changes (development).")
-        ] = None,
-        proxy_headers: Annotated[
-            bool | None, typer.Option(help="Trust X-Forwarded-* headers of proxies.")
-        ] = None,
-        forwarded_allow_ips: Annotated[
-            str | None,
-            typer.Option(help="Proxies trusted with X-Forwarded-*, comma separated."),
-        ] = None,
-        timeout_keep_alive: Annotated[
-            int | None, typer.Option(min=1, help="Seconds to keep an idle connection.")
-        ] = None,
+        host: str | None = typer.Option(None, help="Interface to listen on."),
+        port: int | None = typer.Option(
+            None, min=1, max=65535, help="Port to listen on."
+        ),
+        workers: int | None = typer.Option(
+            None, min=1, help="Processes serving the api."
+        ),
+        reload: bool | None = typer.Option(
+            None, help="Restart on code changes (development)."
+        ),
+        proxy_headers: bool | None = typer.Option(
+            None, help="Trust X-Forwarded-* headers of proxies."
+        ),
+        forwarded_allow_ips: str | None = typer.Option(
+            None, help="Proxies trusted with X-Forwarded-*, comma separated."
+        ),
+        timeout_keep_alive: int | None = typer.Option(
+            None, min=1, help="Seconds to keep an idle connection."
+        ),
     ) -> None:
         """Serve with uvicorn."""
         config = _with_flags(
@@ -82,25 +75,25 @@ def serve_commands(
             proxy_headers=config.PROXY_HEADERS,
             forwarded_allow_ips=config.FORWARDED_ALLOW_IPS,
             timeout_keep_alive=config.TIMEOUT_KEEP_ALIVE,
-            # Leaves logging to the api, which labels lines written in runs.
-            log_config=None,
         )
 
     @commands.command(name="gunicorn")
     def serve_with_gunicorn(
-        bind: Binds = None,
-        workers: Workers = None,
-        timeout: Annotated[
-            int | None,
-            typer.Option(min=0, help="Seconds before a silent worker is restarted."),
-        ] = None,
-        graceful_timeout: Annotated[
-            int | None,
-            typer.Option(min=0, help="Seconds a worker gets to finish on stop."),
-        ] = None,
-        keep_alive: Annotated[
-            int | None, typer.Option(min=1, help="Seconds to keep an idle connection.")
-        ] = None,
+        bind: list[str] | None = typer.Option(
+            None, "--bind", help="Address to listen on, HOST:PORT; repeat for several."
+        ),
+        workers: int | None = typer.Option(
+            None, min=1, help="Processes serving the api."
+        ),
+        timeout: int | None = typer.Option(
+            None, min=0, help="Seconds before a silent worker is restarted."
+        ),
+        graceful_timeout: int | None = typer.Option(
+            None, min=0, help="Seconds a worker gets to finish on stop."
+        ),
+        keep_alive: int | None = typer.Option(
+            None, min=1, help="Seconds to keep an idle connection."
+        ),
     ) -> None:
         """Serve with gunicorn and uvicorn workers."""
         config = _with_flags(
@@ -124,22 +117,25 @@ def serve_commands(
                 self.cfg.set("graceful_timeout", config.GRACEFUL_TIMEOUT)
                 self.cfg.set("keepalive", config.KEEP_ALIVE)
 
-            def load(self) -> TemplumAPI:
+            def load(self) -> FastAPI:
                 return _load_api(api_path)
 
         Application().run()
 
     @commands.command(name="hypercorn")
     def serve_with_hypercorn(
-        bind: Binds = None,
-        workers: Workers = None,
-        keep_alive: Annotated[
-            int | None, typer.Option(min=1, help="Seconds to keep an idle connection.")
-        ] = None,
-        graceful_timeout: Annotated[
-            int | None,
-            typer.Option(min=0, help="Seconds requests get to finish on stop."),
-        ] = None,
+        bind: list[str] | None = typer.Option(
+            None, "--bind", help="Address to listen on, HOST:PORT; repeat for several."
+        ),
+        workers: int | None = typer.Option(
+            None, min=1, help="Processes serving the api."
+        ),
+        keep_alive: int | None = typer.Option(
+            None, min=1, help="Seconds to keep an idle connection."
+        ),
+        graceful_timeout: int | None = typer.Option(
+            None, min=0, help="Seconds requests get to finish on stop."
+        ),
     ) -> None:
         """Serve with hypercorn."""
         config = _with_flags(
@@ -177,7 +173,7 @@ def _with_flags[TConfig: BaseModel](config: TConfig, **flags: object) -> TConfig
     return config.model_copy(update=given)
 
 
-def _load_api(api_path: str) -> TemplumAPI:
+def _load_api(api_path: str) -> FastAPI:
     """Import the api, turning every reason it cannot be imported into a
     message and an exit code (``2`` for invalid settings)."""
     module_name, _, attribute = api_path.partition(":")
@@ -189,8 +185,8 @@ def _load_api(api_path: str) -> TemplumAPI:
     except Exception as error:  # noqa: BLE001 - any failure to import is reported the same way
         typer.echo(f"Cannot load the api {api_path}: {error!r}", err=True)
         raise typer.Exit(1) from None
-    if not isinstance(api, TemplumAPI):
-        typer.echo(f"{api_path} is not a TemplumAPI", err=True)
+    if not isinstance(api, FastAPI):
+        typer.echo(f"{api_path} is not a FastAPI app", err=True)
         raise typer.Exit(1)
     return api
 

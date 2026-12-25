@@ -1,0 +1,24 @@
+"""Models the service {{ name }} takes and returns.
+
+* A stored model has an `id`; its fields are the columns of the table
+  `{{ plural }}`, {% if has_setup %}created by a file in `migrations/`{% else %}described in the README for the
+  app that uses the library{% endif %}.
+* What a caller sends is a model of its own, without `id` and other fields the
+  service sets itself.
+* No logic, no SQL, no HTTP.
+"""
+
+from uuid import UUID, uuid4
+
+from pydantic import BaseModel, Field
+
+
+class {{ model }}(BaseModel):
+    id: UUID = Field(default_factory=uuid4)
+    # TODO: the fields
+
+
+class {{ model }}Create(BaseModel):
+    """What a caller gives to create a {{ model }}."""
+
+    # TODO: the fields

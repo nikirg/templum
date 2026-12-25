@@ -1,6 +1,6 @@
 [project]
 name = "templum"
-version = "0.6.0"
+version = "0.7.0"
 description = "Project scaffold generator"
 readme = "README.md"
 requires-python = ">=3.13"
@@ -32,30 +32,32 @@ hypercorn = [
 ]
 postgres = [
     "asyncpg>=0.32.0",
-    "llmcast>=0.3.0",
-    "sqlalchemy>=2.0.36",
 ]
 redis = [
     "redis>=5.2.0",
 ]
-opentelemetry = [
-    "opentelemetry-api>=1.30.0",
+qdrant = [
+    "qdrant-client>=1.20.0",
+]
+s3 = [
+    "boto3>=1.36.0",
 ]
 jwt = [
     "niquests>=3.14.0",
     "pyjwt[crypto]>=2.10.0",
 ]
-webhooks = [
-    "niquests>=3.14.0",
+clickhouse = [
+    "clickhouse-connect[async]>=1.14.0",
 ]
 
 [dependency-groups]
 dev = [
     "httpx2>=2.18.1",
-    "opentelemetry-sdk>=1.30.0",
+    "moto[s3]>=5.0.0",
+    "packaging>=26.0",
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
-    "templum[web,uvicorn,gunicorn,hypercorn,postgres,redis,opentelemetry,jwt,webhooks]",
+    "templum[web,uvicorn,gunicorn,hypercorn,postgres,redis,qdrant,clickhouse,s3,jwt]",
     "ty>=0.0.24",
 ]
 
@@ -67,6 +69,24 @@ testpaths = ["tests"]
 
 [tool.ruff]
 extend-exclude = ["examples"]
+
+[tool.ruff.lint.flake8-bugbear]
+# Parameters of FastAPI and typer are declared as default values.
+extend-immutable-calls = [
+    "fastapi.Body",
+    "fastapi.Cookie",
+    "fastapi.Depends",
+    "fastapi.File",
+    "fastapi.Form",
+    "fastapi.Header",
+    "fastapi.Path",
+    "fastapi.Query",
+    "fastapi.Security",
+    "templum.runtime.http.DependencyInjector.provide",
+    "templum.runtime.http.dependencies.DependencyInjector.provide",
+    "typer.Argument",
+    "typer.Option",
+]
 
 [build-system]
 requires = ["hatchling"]

@@ -1,15 +1,8 @@
-from pydantic import SecretStr
 from starlette.testclient import TestClient
-from templum.runtime.http import TemplumAPI
 
-from app.config import Config
-from app.routers import ROUTERS
+from app.api import api
 
 
-def test_api_requires_the_token() -> None:
-    config = Config(APP_AUTH_TOKEN=SecretStr("secret"))
-
-    with TestClient(TemplumAPI(config.build_setup, ROUTERS)) as client:
-        assert client.get("/runs").status_code == 401
-        authorized = client.get("/runs", headers={"authorization": "Bearer secret"})
-        assert authorized.status_code == 200
+def test_api_starts_and_is_ready() -> None:
+    with TestClient(api) as client:
+        assert client.get("/health/ready").status_code == 200

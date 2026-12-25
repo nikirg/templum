@@ -8,20 +8,16 @@ from typing import Any, ClassVar
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
 from jwt.algorithms import RSAAlgorithm
+from pydantic import AliasPath, BaseModel, Field
 
-from templum import MemoryDatabase, MemoryRunOutputStore, RunService
-from templum.batteries.jwt import JwtAuthenticator, JwtConfig
-from templum.batteries.jwt.keys import JwksKeys
-from templum.batteries.users import UserPrincipal
-from templum.runtime.http import (
-    CurrentPrincipal,
-    DependencySetup,
-    RunTracker,
-    TemplumAPI,
-)
+from templum import DependencySetup
+from templum.batteries.integrations.jwt import JwtConfig, JwtVerifier
+from templum.batteries.integrations.jwt.keys import JwksKeys, SigningKeysUnavailable
+from templum.runtime.http import BaseTokenVerifier
+from tests.apis import api_with
 
 ISSUER = "https://id.example.com/realms/billing"
 AUDIENCE = "billing-api"
@@ -78,24 +74,25 @@ def jwks_url() -> Iterator[str]:
     server.shutdown()
 
 
+class TokenClaims(BaseModel):
+    user_id: str = Field(validation_alias="sub")
+    roles: list[str] = Field(validation_alias=AliasPath("realm_access", "roles"))
+
+
 me_router = APIRouter()
 
 
 @me_router.get("/me")
-async def me(caller: CurrentPrincipal) -> dict[str, Any]:
-    assert isinstance(caller, UserPrincipal)
-    return {"user_id": caller.user_id, "roles": sorted(caller.roles)}
+async def me(
+    user: TokenClaims = Depends(BaseTokenVerifier.authenticate),
+) -> dict[str, Any]:
+    return {"user_id": user.user_id, "roles": user.roles}
 
 
 class JwtSetup(DependencySetup):
     def __init__(self, config: JwtConfig) -> None:
-        self.run_service = RunService(MemoryDatabase(), MemoryRunOutputStore())
-        self.run_tracker = RunTracker(self.run_service)
-        self.jwt_authenticator = JwtAuthenticator(config)
-        self.authenticator = self.jwt_authenticator
-
-    async def dispose(self) -> None:
-        await self.jwt_authenticator.close()
+        jwt_verifier = JwtVerifier(config, TokenClaims)
+        self.register(jwt_verifier, as_type=BaseTokenVerifier)
 
 
 @pytest.fixture
@@ -104,10 +101,9 @@ def client(jwks_url: str) -> Iterator[TestClient]:
         ISSUER=ISSUER,
         AUDIENCE=AUDIENCE,
         JWKS_URL=jwks_url,
-        ROLES_CLAIM="realm_access.roles",
         JWKS_MIN_REFRESH_SECONDS=0,
     )
-    with TestClient(TemplumAPI(lambda: JwtSetup(config), [me_router])) as client:
+    with TestClient(api_with(JwtSetup(config), me_router)) as client:
         yield client
 
 
@@ -131,6 +127,7 @@ def test_a_valid_token_is_the_caller_with_its_roles(client: TestClient) -> None:
         {"exp": datetime.now(UTC) - timedelta(hours=1)},
         {"aud": "another-api"},
         {"iss": "https://evil.example.com"},
+        {"realm_access": {}},
     ],
 )
 def test_a_token_not_meant_for_the_api_is_refused(
@@ -176,3 +173,16 @@ async def test_unknown_key_ids_do_not_flood_the_issuer(jwks_url: str) -> None:
     await keys.close()
 
     assert JwksServer.requests == 1
+
+
+@pytest.mark.asyncio
+async def test_unavailable_issuer_is_not_taken_for_a_bad_token() -> None:
+    config = JwtConfig(ISSUER=ISSUER, AUDIENCE=AUDIENCE, JWKS_URL="http://127.0.0.1:1")
+    verifier = JwtVerifier(config, TokenClaims)
+    token = SigningKey("k1").token()
+
+    with pytest.raises(Exception, match="127"):
+        await verifier.verify(token)
+    with pytest.raises(SigningKeysUnavailable):
+        await verifier.verify(token)
+    await verifier.dispose()

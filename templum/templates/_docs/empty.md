@@ -68,7 +68,7 @@ app/
 
 ### Adding a new command
 
-1. Create `app/cli/<command>.py` with one function, its options typed with `Annotated[..., typer.Option(...)]`.
+1. Create `app/cli/<command>.py` with one function, its options declared as defaults: `name: str = typer.Option("World", help="...")`.
 2. List it in `app/cli/main.py`: `app.command()(<command>)`.
 
 ---

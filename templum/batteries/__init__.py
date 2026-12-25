@@ -1,2 +1,2 @@
-"""Ready-made parts a product may take: concrete entities, handlers and
-implementations built only on the public runtime API."""
+"""Ready-made parts a project may take: implementations of the contracts of
+the runtime and services many products need."""

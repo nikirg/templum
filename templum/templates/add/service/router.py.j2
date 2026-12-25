@@ -1,0 +1,49 @@
+"""HTTP and rights of {{ name }}.
+
+* A route calls one method of the service and returns its model. No logic.
+* Errors from `exceptions.py` become `HTTPException` here.
+* Every route asks who is calling; the setup registers a `BaseTokenVerifier`.
+  Replace `BaseModel` with the model that verifier returns.
+* What the caller may see is said by functions above the routes, such as
+  `_visible_{{ name }}`; they answer 404 for an item of someone else.
+* Dependencies are written out in the parameters of every route.
+"""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel
+from templum.runtime.http import BaseTokenVerifier, DependencyInjector
+
+from {{ root }}.services.{{ package }}.exceptions import {{ model }}NotFound
+from {{ root }}.services.{{ package }}.schemas import {{ model }}, {{ model }}Create
+from {{ root }}.services.{{ main or name }}.service import {{ main_model }}Service
+
+{{ name }}_router = APIRouter(prefix="/{{ path }}", tags=["{{ path }}"])
+
+
+@{{ name }}_router.get("/{{ '{' }}{{ name }}_id{{ '}' }}")
+async def get_{{ name }}(
+    {{ name }}_id: UUID,
+    user: BaseModel = Depends(BaseTokenVerifier.authenticate),
+    service: {{ main_model }}Service = Depends(
+        DependencyInjector.provide({{ main_model }}Service)
+    ),
+) -> {{ model }}:
+    # TODO: may this user see it?
+    try:
+        return await service.{% if main %}{{ plural }}.{% endif %}get({{ name }}_id)
+    except {{ model }}NotFound as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
+
+
+@{{ name }}_router.post("", status_code=status.HTTP_201_CREATED)
+async def create_{{ name }}(
+    body: {{ model }}Create,
+    user: BaseModel = Depends(BaseTokenVerifier.authenticate),
+    service: {{ main_model }}Service = Depends(
+        DependencyInjector.provide({{ main_model }}Service)
+    ),
+) -> {{ model }}:
+    # TODO: may this user create it?
+    return await service.{% if main %}{{ plural }}.{% endif %}create(body)

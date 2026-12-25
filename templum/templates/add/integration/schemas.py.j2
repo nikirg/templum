@@ -1,0 +1,16 @@
+"""What the app sends to {{ name }} and gets back.
+
+* In the words of the app, not a copy of the outside api: only the fields the
+  app needs, and named as the app names them.
+* Services see these models and never an answer of the outside api.
+"""
+
+from pydantic import BaseModel
+
+
+class {{ model }}Request(BaseModel):
+    """TODO: name it after what is sent, and add the fields."""
+
+
+class {{ model }}Response(BaseModel):
+    """TODO: name it after what comes back, and add the fields."""

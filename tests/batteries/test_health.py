@@ -1,20 +1,24 @@
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from templum import MemoryDatabase, MemoryRunOutputStore, RunService
-from templum.batteries.health import (
-    BaseHealthCheck,
-    DatabaseHealthCheck,
-    HealthChecks,
-    KeyValueHealthCheck,
-)
-from templum.batteries.health.router import health_router
-from templum.batteries.key_value import MemoryKeyValueStore
-from templum.runtime.http import (
-    DependencySetup,
-    RunTracker,
-    StaticTokenAuthenticator,
-    TemplumAPI,
-)
+from templum import DependencySetup
+from templum.batteries.integrations.connections.postgres import PostgresPool
+from templum.batteries.integrations.connections.qdrant import QdrantClient, QdrantConfig
+from templum.batteries.integrations.connections.redis import RedisClient
+from templum.batteries.services.health import BaseHealthCheck, HealthChecks
+from templum.batteries.services.health.impl.postgres import PostgresHealthCheck
+from templum.batteries.services.health.impl.qdrant import QdrantHealthCheck
+from templum.batteries.services.health.impl.redis import RedisHealthCheck
+from templum.batteries.services.health.router import health_router
+from tests.apis import api_with
+
+
+class WorkingSearch(BaseHealthCheck):
+    name = "search"
+
+    async def check(self) -> None:
+        pass
 
 
 class BrokenSearch(BaseHealthCheck):
@@ -24,45 +28,58 @@ class BrokenSearch(BaseHealthCheck):
         raise ConnectionError("search is down")
 
 
-class HealthSetup(DependencySetup):
-    INJECTABLE = (HealthChecks,)
+def api_checking(check: BaseHealthCheck) -> FastAPI:
+    class AppSetup(DependencySetup):
+        def __init__(self) -> None:
+            health_checks = HealthChecks([check])
+            self.register(health_checks)
 
-    def __init__(self, extra_checks: list[BaseHealthCheck]) -> None:
-        database = MemoryDatabase()
-        self.run_service = RunService(database, MemoryRunOutputStore())
-        self.run_tracker = RunTracker(self.run_service)
-        self.authenticator = StaticTokenAuthenticator(None)
-        self.health_checks = HealthChecks(
-            [
-                DatabaseHealthCheck(database),
-                KeyValueHealthCheck(MemoryKeyValueStore()),
-                *extra_checks,
-            ]
-        )
+    return api_with(AppSetup(), health_router)
 
 
 def test_ready_when_every_check_passes() -> None:
-    with TestClient(TemplumAPI(lambda: HealthSetup([]), [health_router])) as client:
-        live = client.get("/health/live")
+    with TestClient(api_checking(WorkingSearch())) as client:
+        assert client.get("/health/live").status_code == 200
         ready = client.get("/health/ready")
 
-    assert live.status_code == 200
     assert ready.status_code == 200
     assert ready.json() == {
         "healthy": True,
-        "checks": [
-            {"name": "database", "healthy": True},
-            {"name": "key_value", "healthy": True},
-        ],
+        "checks": [{"name": "search", "healthy": True}],
     }
 
 
 def test_not_ready_while_a_check_fails() -> None:
-    api = TemplumAPI(lambda: HealthSetup([BrokenSearch()]), [health_router])
-    with TestClient(api) as client:
+    with TestClient(api_checking(BrokenSearch())) as client:
+        assert client.get("/health/live").status_code == 200
         ready = client.get("/health/ready")
 
     assert ready.status_code == 503
-    assert ready.json()["healthy"] is False
-    assert {"name": "search", "healthy": False} in ready.json()["checks"]
+    assert ready.json()["checks"] == [{"name": "search", "healthy": False}]
     assert "search is down" not in ready.text
+
+
+@pytest.mark.asyncio
+async def test_postgres_and_redis_are_checked(
+    pool: PostgresPool, redis_client: RedisClient
+) -> None:
+    checks = HealthChecks([PostgresHealthCheck(pool), RedisHealthCheck(redis_client)])
+    assert (await checks.run()).healthy
+
+    await pool.dispose()
+    report = await checks.run()
+    assert [(check.name, check.healthy) for check in report.checks] == [
+        ("postgres", False),
+        ("redis", True),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_qdrant_is_checked(qdrant_url: str) -> None:
+    client = QdrantClient(QdrantConfig(URL=qdrant_url))
+    checks = HealthChecks([QdrantHealthCheck(client)])
+    await client.init()
+    assert (await checks.run()).healthy
+
+    await client.dispose()
+    assert not (await checks.run()).healthy
