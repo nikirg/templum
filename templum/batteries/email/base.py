@@ -2,6 +2,8 @@ from abc import ABC, abstractmethod
 
 from pydantic import BaseModel, Field
 
+from templum.runtime.dependencies.base import BaseDependency
+
 
 class EmailAttachment(BaseModel):
     filename: str
@@ -24,7 +26,7 @@ class EmailMessage(BaseModel):
     attachments: list[EmailAttachment] = Field(default_factory=list)
 
 
-class BaseEmailSender(ABC):
+class BaseEmailSender(BaseDependency, ABC):
     @abstractmethod
     async def send(self, message: EmailMessage) -> None:
         """Hand the letter to the mail server; raise ``EmailNotSent`` when it

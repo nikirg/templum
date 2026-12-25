@@ -1,6 +1,5 @@
-"""Sending email. A client like the product's own: handlers depend on
-``BaseEmailSender``, the setup creates ``SmtpEmailSender(config.SMTP)``,
-tests use ``FakeEmailSender``.
+"""Sending email. Services take ``BaseEmailSender``, the setup creates
+``SmtpEmailSender(config.SMTP)``, tests use ``FakeEmailSender``.
 """
 
 from templum.batteries.email.base import BaseEmailSender, EmailAttachment, EmailMessage
