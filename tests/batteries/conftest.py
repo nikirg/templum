@@ -8,6 +8,7 @@ import pytest_asyncio
 from pydantic import SecretStr
 
 from templum.batteries.postgres import PostgresConfig, PostgresPool
+from templum.batteries.redis import RedisClient, RedisConfig
 
 
 @pytest_asyncio.fixture
@@ -28,3 +29,16 @@ async def pool() -> AsyncGenerator[PostgresPool]:
         await pool.dispose()
         await admin.execute(f"DROP SCHEMA {schema} CASCADE")
         await admin.close()
+
+
+@pytest_asyncio.fixture
+async def redis_client() -> AsyncGenerator[RedisClient]:
+    """``TEMPLUM_TEST_REDIS_URL`` is a url as in ``RedisConfig``. Tests use
+    keys of their own and leave the rest of the database alone."""
+    url = os.environ.get("TEMPLUM_TEST_REDIS_URL")
+    if url is None:
+        pytest.skip("TEMPLUM_TEST_REDIS_URL is not set")
+    client = RedisClient(RedisConfig(URL=SecretStr(url)))
+    await client.init()
+    yield client
+    await client.dispose()

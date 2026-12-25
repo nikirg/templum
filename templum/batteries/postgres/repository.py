@@ -1,10 +1,11 @@
 from enum import Enum
-from typing import Any, ClassVar, get_args, get_origin
+from typing import Any, ClassVar, cast
 from uuid import UUID
 
 from pydantic import BaseModel
 
 from templum.batteries.postgres.pool import PostgresPool
+from templum.runtime.generic_model import generic_model
 from templum.runtime.repositories.base import BaseRepository
 from templum.runtime.repositories.errors import ItemNotFound
 
@@ -27,16 +28,10 @@ class PostgresRepository[T: BaseModel](BaseRepository[T]):
 
     def __init_subclass__(cls) -> None:
         super().__init_subclass__()
-        for base in cls.__dict__.get("__orig_bases__", ()):
-            if get_origin(base) is PostgresRepository:
-                [cls._model] = get_args(base)
-        model = getattr(cls, "_model", None)
-        if not (isinstance(model, type) and issubclass(model, BaseModel)):
-            raise TypeError(
-                f"{cls.__name__} must name its model: PostgresRepository[Model]"
-            )
+        model = generic_model(cls, PostgresRepository)
         if "id" not in model.model_fields:
             raise TypeError(f"{cls.__name__}: {model.__name__} has no field id")
+        cls._model = cast(type[T], model)
         if not hasattr(cls, "table"):
             raise TypeError(f"{cls.__name__} must name its table")
 
