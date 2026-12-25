@@ -1,14 +1,17 @@
 import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from templum import DependencySetup
-from templum.batteries.health import BaseHealthCheck, HealthChecks
-from templum.batteries.health.postgres import PostgresHealthCheck
-from templum.batteries.health.redis import RedisHealthCheck
-from templum.batteries.health.router import health_router
-from templum.batteries.postgres import PostgresPool
-from templum.batteries.redis import RedisClient
-from templum.runtime.http import TemplumAPI
+from templum.batteries.integrations.connections.postgres import PostgresPool
+from templum.batteries.integrations.connections.qdrant import QdrantClient, QdrantConfig
+from templum.batteries.integrations.connections.redis import RedisClient
+from templum.batteries.services.health import BaseHealthCheck, HealthChecks
+from templum.batteries.services.health.impl.postgres import PostgresHealthCheck
+from templum.batteries.services.health.impl.qdrant import QdrantHealthCheck
+from templum.batteries.services.health.impl.redis import RedisHealthCheck
+from templum.batteries.services.health.router import health_router
+from tests.apis import api_with
 
 
 class WorkingSearch(BaseHealthCheck):
@@ -25,17 +28,17 @@ class BrokenSearch(BaseHealthCheck):
         raise ConnectionError("search is down")
 
 
-def api_with(check: BaseHealthCheck) -> TemplumAPI:
+def api_checking(check: BaseHealthCheck) -> FastAPI:
     class AppSetup(DependencySetup):
         def __init__(self) -> None:
             health_checks = HealthChecks([check])
             self.register(health_checks)
 
-    return TemplumAPI(AppSetup, [health_router])
+    return api_with(AppSetup(), health_router)
 
 
 def test_ready_when_every_check_passes() -> None:
-    with TestClient(api_with(WorkingSearch())) as client:
+    with TestClient(api_checking(WorkingSearch())) as client:
         assert client.get("/health/live").status_code == 200
         ready = client.get("/health/ready")
 
@@ -47,7 +50,7 @@ def test_ready_when_every_check_passes() -> None:
 
 
 def test_not_ready_while_a_check_fails() -> None:
-    with TestClient(api_with(BrokenSearch())) as client:
+    with TestClient(api_checking(BrokenSearch())) as client:
         assert client.get("/health/live").status_code == 200
         ready = client.get("/health/ready")
 
@@ -69,3 +72,14 @@ async def test_postgres_and_redis_are_checked(
         ("postgres", False),
         ("redis", True),
     ]
+
+
+@pytest.mark.asyncio
+async def test_qdrant_is_checked(qdrant_url: str) -> None:
+    client = QdrantClient(QdrantConfig(URL=qdrant_url))
+    checks = HealthChecks([QdrantHealthCheck(client)])
+    await client.init()
+    assert (await checks.run()).healthy
+
+    await client.dispose()
+    assert not (await checks.run()).healthy

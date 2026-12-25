@@ -8,8 +8,8 @@ import pytest_asyncio
 from fastapi.testclient import TestClient
 
 from templum import DependencySetup
-from templum.batteries.postgres import PostgresPool
-from templum.batteries.scheduler import (
+from templum.batteries.integrations.connections.postgres import PostgresPool
+from templum.batteries.services.scheduler import (
     BaseScheduledTask,
     BaseScheduleRepository,
     Schedule,
@@ -17,11 +17,11 @@ from templum.batteries.scheduler import (
     SchedulerService,
     ScheduleWrite,
 )
-from templum.batteries.scheduler.repositories.postgres import (
+from templum.batteries.services.scheduler.repositories.impl.postgres import (
     PostgresScheduleRepository,
 )
-from templum.batteries.scheduler.router import schedule_router
-from templum.runtime.http import TemplumAPI
+from templum.batteries.services.scheduler.router import schedule_router
+from tests.apis import api_with
 
 EVERY_SECOND = "* * * * * *"
 ONCE_A_YEAR = "0 0 1 1 *"
@@ -261,7 +261,7 @@ def test_schedules_are_managed_through_the_api() -> None:
             )
             self.register(scheduler_service)
 
-    with TestClient(TemplumAPI(AppSetup, [schedule_router])) as client:
+    with TestClient(api_with(AppSetup(), schedule_router)) as client:
         body = {"task": "record_run", "cron": ONCE_A_YEAR}
         created = client.post("/schedules", json=body)
         assert created.status_code == 201

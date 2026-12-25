@@ -3,42 +3,44 @@ from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, ConfigDict, SecretStr
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from templum import LockBusy
-from templum.batteries.redis import (
-    RedisClient,
-    RedisConfig,
-    RedisKeyValueStore,
-    RedisLocks,
-)
+from templum.batteries.integrations.connections.redis import RedisClient, RedisConfig
+from templum.batteries.integrations.key_value.impl.redis import RedisKeyValueStore
+from templum.batteries.integrations.locks.impl.redis import RedisLocks
 
 MINUTE = timedelta(minutes=1)
 
 
 class Document(BaseModel):
+    model_config = ConfigDict(title="templum test document")
+
     title: str
     read_at: datetime
 
 
-class DocumentCache(RedisKeyValueStore[Document]):
-    prefix = "templum_test_documents"
+class Draft(Document):
+    model_config = ConfigDict(title="templum test draft")
 
 
-class DraftCache(RedisKeyValueStore[Document]):
-    prefix = "templum_test_drafts"
+class DocumentCache(RedisKeyValueStore[Document]): ...
 
 
 @pytest.mark.asyncio
-async def test_values_are_kept_apart_by_prefix(redis_client: RedisClient) -> None:
-    documents, drafts = DocumentCache(redis_client), DraftCache(redis_client)
+async def test_values_are_kept_apart_by_model(redis_client: RedisClient) -> None:
+    documents, drafts = (
+        DocumentCache(redis_client),
+        RedisKeyValueStore(redis_client, Draft),
+    )
     key = uuid4().hex
     document = Document(title="a", read_at=datetime.now(UTC))
 
     await documents.put(key, document, ttl=MINUTE)
 
     assert await documents.get(key) == document
+    assert await redis_client.redis.exists(f"templum_test_documents:{key}")
     assert await drafts.get(key) is None
     await documents.delete(key)
     assert await documents.get(key) is None
@@ -107,7 +109,8 @@ async def test_unreachable_redis_fails_the_start() -> None:
         _ = client.redis
 
 
-def test_store_without_a_prefix_is_refused_at_import() -> None:
-    with pytest.raises(TypeError, match="must name its prefix"):
+def test_store_without_a_model_is_refused() -> None:
+    client = RedisClient(RedisConfig(URL=SecretStr("redis://127.0.0.1:1/0")))
 
-        class NoPrefix(RedisKeyValueStore[Document]): ...
+    with pytest.raises(TypeError, match="must name its model"):
+        RedisKeyValueStore(client)

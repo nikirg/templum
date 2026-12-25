@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from templum.batteries.scheduler.cron import Cron
+from templum.batteries.services.scheduler.cron import Cron
 
 UTC_ZONE = ZoneInfo("UTC")
 

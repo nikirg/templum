@@ -1,19 +1,18 @@
 from collections.abc import Iterator
-from typing import Annotated
 
 import pytest
 from fastapi import APIRouter, Depends
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, SecretStr
 
-from templum import BaseDependency, DependencySetup
+from templum import BaseService, DependencySetup
 from templum.runtime.http import (
     BaseTokenVerifier,
     DependencyInjector,
     InvalidToken,
     StaticTokenVerifier,
-    TemplumAPI,
 )
+from tests.apis import api_with
 
 
 class TokenClaims(BaseModel):
@@ -30,7 +29,7 @@ class NameVerifier(BaseTokenVerifier[TokenClaims]):
         return TokenClaims(user_name=user_name)
 
 
-class GreetingService(BaseDependency):
+class GreetingService(BaseService):
     def greet(self, user_name: str) -> str:
         return f"hello {user_name}"
 
@@ -44,22 +43,20 @@ class AppSetup(DependencySetup):
         self.register(greeting_service)
 
 
-CurrentUser = Annotated[TokenClaims, Depends(BaseTokenVerifier.authenticate)]
-Greetings = Annotated[
-    GreetingService, Depends(DependencyInjector.provide(GreetingService))
-]
-
 router = APIRouter()
 
 
 @router.get("/greeting")
-async def get_greeting(user: CurrentUser, greetings: Greetings) -> str:
+async def get_greeting(
+    user: TokenClaims = Depends(BaseTokenVerifier.authenticate),
+    greetings: GreetingService = Depends(DependencyInjector.provide(GreetingService)),
+) -> str:
     return greetings.greet(user.user_name)
 
 
 @pytest.fixture
 def client() -> Iterator[TestClient]:
-    with TestClient(TemplumAPI(AppSetup, [router])) as client:
+    with TestClient(api_with(AppSetup(), router)) as client:
         yield client
 
 

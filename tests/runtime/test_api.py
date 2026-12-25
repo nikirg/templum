@@ -4,21 +4,19 @@ from types import ModuleType
 from unittest.mock import patch
 
 import pytest
-from fastapi import Request, Response
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
-from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.types import ASGIApp
 from typer.testing import CliRunner
 
-from templum import BaseDependency, DependencySetup
+from templum import BaseService, DependencySetup
 from templum.runtime.http import (
-    TemplumAPI,
+    DependencyInjector,
     UvicornConfig,
     serve_commands,
 )
 
 
-class Lifecycle(BaseDependency):
+class Lifecycle(BaseService):
     def __init__(self) -> None:
         self.calls: list[str] = []
 
@@ -33,64 +31,36 @@ class EmptySetup(DependencySetup):
     pass
 
 
-class Tag(BaseHTTPMiddleware):
-    def __init__(self, app: ASGIApp, *, name: str) -> None:
-        super().__init__(app)
-        self.name = name
-
-    async def dispatch(
-        self, request: Request, call_next: RequestResponseEndpoint
-    ) -> Response:
-        response = await call_next(request)
-        response.headers["x-tags"] = f"{self.name},{response.headers.get('x-tags', '')}"
-        return response
-
-
 def test_api_initializes_and_disposes_its_setup_around_serving() -> None:
     lifecycle = Lifecycle()
-
-    def build_setup() -> DependencySetup:
-        setup = EmptySetup()
-        setup.register(lifecycle)
-        return setup
-
-    with TestClient(TemplumAPI(build_setup, [])) as client:
-        assert client.get("/openapi.json").status_code == 200
-        assert lifecycle.calls == ["init"]
-
-    assert lifecycle.calls == ["init", "dispose"]
-
-
-def test_api_takes_fastapi_options_and_middleware_of_the_product() -> None:
-    api = TemplumAPI(
-        EmptySetup,
-        [],
-        fastapi_options={"title": "billing", "version": "2.0.0", "docs_url": None},
-    )
-    api.fastapi.add_middleware(Tag, name="inner")  # ty: ignore[invalid-argument-type]
-    api.fastapi.add_middleware(Tag, name="outer")  # ty: ignore[invalid-argument-type]
+    setup = EmptySetup()
+    setup.register(lifecycle)
+    api = FastAPI(lifespan=setup.lifespan)
 
     with TestClient(api) as client:
-        schema = client.get("/openapi.json").json()
-        assert schema["info"] == {"title": "billing", "version": "2.0.0"}
-        assert client.get("/docs").status_code == 404
-        assert client.get("/openapi.json").headers["x-tags"] == "outer,inner,"
+        assert client.get("/openapi.json").status_code == 200
+        assert lifecycle.calls == ["init"]
+    assert lifecycle.calls == ["init", "dispose"]
+
+    # Tests start one api many times.
+    with TestClient(api):
+        pass
+    assert lifecycle.calls == ["init", "dispose"] * 2
 
 
-def test_api_refuses_fastapi_options_it_owns() -> None:
-    with pytest.raises(ValueError, match="cannot set lifespan, on_startup"):
-        TemplumAPI(EmptySetup, [], fastapi_options={"on_startup": [], "lifespan": None})
+def test_api_without_a_setup_says_what_is_missing() -> None:
+    api = FastAPI()
 
-
-def test_api_fails_its_startup_when_the_setup_cannot_be_built() -> None:
-    def build_setup() -> EmptySetup:
-        raise OSError("no disk")
+    @api.get("/")
+    async def read(
+        lifecycle: Lifecycle = Depends(DependencyInjector.provide(Lifecycle)),
+    ) -> None: ...
 
     with (
-        pytest.raises(OSError, match="no disk"),
-        TestClient(TemplumAPI(build_setup, [])),
+        TestClient(api) as client,
+        pytest.raises(RuntimeError, match=r"FastAPI\(lifespan="),
     ):
-        pass
+        client.get("/")
 
 
 runner = CliRunner()
@@ -99,7 +69,7 @@ runner = CliRunner()
 @pytest.fixture
 def api_module() -> Iterator[ModuleType]:
     module = ModuleType("api_for_tests")
-    module.api = TemplumAPI(EmptySetup, [])  # ty: ignore[unresolved-attribute]
+    module.api = FastAPI(lifespan=EmptySetup().lifespan)  # ty: ignore[unresolved-attribute]
     module.not_api = object()  # ty: ignore[unresolved-attribute]
     with patch.dict(sys.modules, {"api_for_tests": module}):
         yield module
@@ -112,7 +82,7 @@ def test_serve_reports_a_path_that_is_not_an_api(
     result = runner.invoke(serve_commands("api_for_tests:not_api"), [server])
 
     assert result.exit_code == 1
-    assert "api_for_tests:not_api is not a TemplumAPI" in result.output
+    assert "api_for_tests:not_api is not a FastAPI app" in result.output
 
 
 def test_serve_passes_the_api_path_and_options_to_uvicorn(

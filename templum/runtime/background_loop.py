@@ -3,12 +3,12 @@ import logging
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
 
-from templum.runtime.dependencies.base import BaseDependency
+from templum.runtime.service import BaseService
 
 logger = logging.getLogger("templum.background_loop")
 
 
-class BackgroundLoop(BaseDependency):
+class BackgroundLoop(BaseService):
     """Calls ``function`` again and again in the background, from ``init`` to
     ``dispose``. An error is logged and the loop goes on after
     ``pause_after_error``.

@@ -1,9 +1,13 @@
 import logging
-from collections.abc import Iterable
+from collections.abc import AsyncGenerator, Iterable
+from contextlib import asynccontextmanager
 from functools import cached_property
-from typing import cast
+from typing import TYPE_CHECKING, Self, cast
 
-from templum.runtime.dependencies.base import BaseDependency
+from templum.runtime.service import BaseService
+
+if TYPE_CHECKING:
+    from fastapi import FastAPI
 
 logger = logging.getLogger("templum.dependencies")
 
@@ -13,15 +17,23 @@ class DependencySetup:
 
     A product creates them in its ``__init__`` as local variables, then
     registers each. They are initialized in the order of registration and
-    disposed in the reverse order.
+    disposed in the reverse order. An api runs with its setup::
+
+        setup = AppSetup(config)
+        api = FastAPI(lifespan=setup.lifespan)
+
+    A command, a script or a test runs inside of it::
+
+        async with AppSetup(config) as setup:
+            await setup.get(ReportService).build()
     """
 
     # Created on first use, so that a product's __init__ has no super() to call.
     @cached_property
-    def _dependencies(self) -> dict[type, BaseDependency]:
+    def _dependencies(self) -> dict[type, BaseService]:
         return {}
 
-    def register(self, dependency: BaseDependency, as_type: type | None = None) -> None:
+    def register(self, dependency: BaseService, as_type: type | None = None) -> None:
         """Make the dependency available under its own class, or under
         ``as_type``: the interface it implements."""
         key = as_type or type(dependency)
@@ -42,7 +54,7 @@ class DependencySetup:
     async def init(self) -> None:
         """Initialize everything; when one fails, dispose those already
         initialized and raise its error."""
-        initialized: list[BaseDependency] = []
+        initialized: list[BaseService] = []
         try:
             for dependency in self._dependencies.values():
                 await dependency.init()
@@ -57,8 +69,23 @@ class DependencySetup:
         if errors:
             raise ExceptionGroup("disposing dependencies failed", errors)
 
+    async def __aenter__(self) -> Self:
+        await self.init()
+        return self
 
-async def _dispose(dependencies: Iterable[BaseDependency]) -> list[Exception]:
+    async def __aexit__(self, *error: object) -> None:
+        await self.dispose()
+
+    @asynccontextmanager
+    async def lifespan(self, app: "FastAPI") -> AsyncGenerator[None]:
+        """Everything is initialized when the api starts and disposed when it
+        stops; between them routes get it through ``DependencyInjector``."""
+        async with self:
+            app.state.dependency_setup = self
+            yield
+
+
+async def _dispose(dependencies: Iterable[BaseService]) -> list[Exception]:
     errors: list[Exception] = []
     for dependency in dependencies:
         try:

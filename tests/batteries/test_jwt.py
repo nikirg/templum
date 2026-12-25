@@ -3,7 +3,7 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Annotated, Any, ClassVar
+from typing import Any, ClassVar
 
 import jwt
 import pytest
@@ -14,9 +14,10 @@ from jwt.algorithms import RSAAlgorithm
 from pydantic import AliasPath, BaseModel, Field
 
 from templum import DependencySetup
-from templum.batteries.jwt import JwtConfig, JwtVerifier
-from templum.batteries.jwt.keys import JwksKeys, SigningKeysUnavailable
-from templum.runtime.http import BaseTokenVerifier, TemplumAPI
+from templum.batteries.integrations.jwt import JwtConfig, JwtVerifier
+from templum.batteries.integrations.jwt.keys import JwksKeys, SigningKeysUnavailable
+from templum.runtime.http import BaseTokenVerifier
+from tests.apis import api_with
 
 ISSUER = "https://id.example.com/realms/billing"
 AUDIENCE = "billing-api"
@@ -78,13 +79,13 @@ class TokenClaims(BaseModel):
     roles: list[str] = Field(validation_alias=AliasPath("realm_access", "roles"))
 
 
-CurrentUser = Annotated[TokenClaims, Depends(BaseTokenVerifier.authenticate)]
-
 me_router = APIRouter()
 
 
 @me_router.get("/me")
-async def me(user: CurrentUser) -> dict[str, Any]:
+async def me(
+    user: TokenClaims = Depends(BaseTokenVerifier.authenticate),
+) -> dict[str, Any]:
     return {"user_id": user.user_id, "roles": user.roles}
 
 
@@ -102,7 +103,7 @@ def client(jwks_url: str) -> Iterator[TestClient]:
         JWKS_URL=jwks_url,
         JWKS_MIN_REFRESH_SECONDS=0,
     )
-    with TestClient(TemplumAPI(lambda: JwtSetup(config), [me_router])) as client:
+    with TestClient(api_with(JwtSetup(config), me_router)) as client:
         yield client
 
 

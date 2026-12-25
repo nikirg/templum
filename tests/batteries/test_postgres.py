@@ -1,15 +1,20 @@
 import asyncio
 from datetime import UTC, datetime
 from enum import Enum
+from typing import Any
 from uuid import UUID, uuid4
 
-import asyncpg
 import pytest
 import pytest_asyncio
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
-from templum import ItemNotFound
-from templum.batteries.postgres import PostgresConfig, PostgresPool, PostgresRepository
+from templum import ItemAlreadyExists, ItemNotFound
+from templum.batteries.integrations.connections.postgres import (
+    PostgresConfig,
+    PostgresPool,
+)
+from templum.batteries.integrations.repositories.impl.postgres import PostgresRepository
+from templum.runtime.stored_name import stored_name
 
 
 class Status(Enum):
@@ -40,13 +45,10 @@ class MeetingWithUser(Meeting):
     user: User
 
 
-class UserRepository(PostgresRepository[User]):
-    table = "users"
+class UserRepository(PostgresRepository[User]): ...
 
 
 class MeetingRepository(PostgresRepository[Meeting]):
-    table = "meetings"
-
     async def list_with_users(self) -> list[MeetingWithUser]:
         return await self._fetch_as(
             MeetingWithUser,
@@ -129,7 +131,7 @@ async def test_failed_transaction_leaves_nothing(
     ann, bob = User(name="Ann"), User(name="Bob")
     await users.create(ann)
 
-    with pytest.raises(asyncpg.UniqueViolationError):
+    with pytest.raises(ItemAlreadyExists, match="already exists"):
         async with pool.transaction():
             await users.create(bob)
             await users.create(ann)
@@ -187,12 +189,75 @@ async def test_pool_outside_the_setup_says_what_is_wrong() -> None:
         await UserRepository(PostgresPool(PostgresConfig())).get_page()
 
 
-def test_repository_without_a_table_or_an_id_is_refused_at_import() -> None:
-    with pytest.raises(TypeError, match="must name its table"):
+@pytest.mark.asyncio
+async def test_repository_without_a_class(
+    pool: PostgresPool, users: UserRepository
+) -> None:
+    repository = PostgresRepository(pool, User)
+    ann = User(name="Ann")
+    await repository.create(ann)
 
-        class NoTable(PostgresRepository[User]): ...
+    assert await repository.get(ann.id) == ann
+    assert await users.get(ann.id) == ann
 
+
+def test_repository_without_a_model_or_an_id_is_refused() -> None:
+    pool = PostgresPool(PostgresConfig())
+
+    with pytest.raises(TypeError, match="name the model"):
+        PostgresRepository(pool)
+    with pytest.raises(TypeError, match="Place has no field id"):
+        PostgresRepository(pool, Place)
     with pytest.raises(TypeError, match="Place has no field id"):
 
-        class NoId(PostgresRepository[Place]):
-            table = "places"
+        class NoId(PostgresRepository[Place]): ...
+
+
+@pytest.mark.asyncio
+async def test_sql_in_a_value_is_stored_as_text(users: UserRepository) -> None:
+    hostile = User(name="x'); DROP TABLE meetings; DROP TABLE users; --")
+    await users.create(hostile)
+    await users.update(hostile)
+
+    assert await users.get_page() == [hostile]
+
+
+def test_field_that_cannot_be_a_column_is_refused() -> None:
+    fields: dict[str, Any] = {"id": (UUID, ...), 'a") VALUES (1); --': (str, "")}
+    model = create_model("Dynamic", **fields)
+
+    with pytest.raises(TypeError, match="cannot name a column"):
+        PostgresRepository(PostgresPool(PostgresConfig()), model)
+
+
+def test_table_cannot_be_renamed() -> None:
+    with pytest.raises(TypeError, match="named after the model"):
+
+        class Renamed(PostgresRepository[User]):
+            table = "people"
+
+
+@pytest.mark.parametrize(
+    ("model", "table"),
+    [
+        ("Document", "documents"),
+        ("UserToken", "user_tokens"),
+        ("HTTPLog", "http_logs"),
+        ("Category", "categories"),
+        ("Analysis", "analyses"),
+        ("Day", "days"),
+        ("Address", "addresses"),
+        ("Batch", "batches"),
+        ("Status", "statuses"),
+        ("CountWords", "count_words"),
+    ],
+)
+def test_table_is_named_after_the_model(model: str, table: str) -> None:
+    assert stored_name(create_model(model)) == table
+
+
+def test_title_of_the_model_names_the_table() -> None:
+    class StoredUser(BaseModel):
+        model_config = ConfigDict(title="Portal user")
+
+    assert stored_name(StoredUser) == "portal_users"

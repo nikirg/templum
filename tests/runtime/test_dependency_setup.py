@@ -1,9 +1,9 @@
 import pytest
 
-from templum import BaseDependency, DependencySetup
+from templum import BaseService, DependencySetup
 
 
-class Recorded(BaseDependency):
+class Recorded(BaseService):
     def __init__(self, name: str, calls: list[str], fails_on: str = "") -> None:
         self._name = name
         self._calls = calls
@@ -31,7 +31,7 @@ class Bot(Recorded): ...
 
 
 class AppSetup(DependencySetup):
-    def __init__(self, *dependencies: BaseDependency) -> None:
+    def __init__(self, *dependencies: BaseService) -> None:
         for dependency in dependencies:
             self.register(dependency)
 
@@ -102,3 +102,16 @@ def test_setups_do_not_share_dependencies() -> None:
 
     with pytest.raises(LookupError):
         AppSetup().get(Pool)
+
+
+@pytest.mark.asyncio
+async def test_setup_runs_everything_inside_async_with() -> None:
+    calls: list[str] = []
+
+    with pytest.raises(OSError, match="failed"):
+        async with AppSetup(Pool("pool", calls)) as setup:
+            calls.append("work")
+            assert setup.get(Pool)
+            raise OSError("failed")
+
+    assert calls == ["init pool", "work", "dispose pool"]

@@ -6,14 +6,10 @@ from email.message import Message
 
 import pytest
 
-from templum.batteries.email import (
-    EmailAttachment,
-    EmailMessage,
-    EmailNotSent,
-    FakeEmailSender,
-    SmtpConfig,
-    SmtpEmailSender,
-)
+from templum.batteries.integrations.email.exceptions import EmailNotSent
+from templum.batteries.integrations.email.impl.fake import FakeEmailSender
+from templum.batteries.integrations.email.impl.smtp import SmtpConfig, SmtpEmailSender
+from templum.batteries.integrations.email.schemas import EmailAttachment, EmailMessage
 
 
 class Delivery:
