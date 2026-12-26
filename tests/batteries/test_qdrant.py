@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 import pytest
 import pytest_asyncio
 from pydantic import BaseModel, ConfigDict, Field
+from qdrant_client.http.exceptions import ResponseHandlingException
 from qdrant_client.models import (
     FieldCondition,
     Filter,
@@ -194,3 +195,41 @@ def test_the_vector_is_a_field_of_the_model() -> None:
 def test_a_client_that_is_not_registered_says_so() -> None:
     with pytest.raises(RuntimeError, match="register it in the setup"):
         _ = QdrantClient(QdrantConfig()).async_client
+
+
+@pytest.mark.asyncio
+async def test_a_slow_answer_is_waited_for_as_long_as_the_config_says(
+    qdrant_url: str,
+) -> None:
+    server = qdrant_url.rpartition("//")[2]
+    host, _, port = server.partition(":")
+    delays = [0.0]
+
+    async def pass_on(
+        reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
+        to_server = await asyncio.open_connection(host, int(port))
+        try:
+            while request := await reader.read(65536):
+                to_server[1].write(request)
+                answer = await to_server[0].read(65536)
+                await asyncio.sleep(delays[0])
+                writer.write(answer)
+        finally:
+            writer.close()
+            to_server[1].close()
+
+    async with await asyncio.start_server(pass_on, "127.0.0.1", 0) as proxy:
+        url = f"http://127.0.0.1:{proxy.sockets[0].getsockname()[1]}"
+        hasty = QdrantClient(QdrantConfig(URL=url, TIMEOUT=1))
+        patient = QdrantClient(QdrantConfig(URL=url, TIMEOUT=10))
+        await hasty.init()
+        await patient.init()
+        delays[0] = 1.5
+        try:
+            with pytest.raises(ResponseHandlingException):
+                await hasty.async_client.get_collections()
+            await patient.async_client.get_collections()
+        finally:
+            await hasty.dispose()
+            await patient.dispose()

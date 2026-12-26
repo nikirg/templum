@@ -1,4 +1,4 @@
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 
 from templum.runtime.extras import needs_extra
 from templum.runtime.service import BaseService
@@ -10,11 +10,14 @@ with needs_extra("qdrant", "qdrant_client"):
 class QdrantConfig(BaseModel):
     """Nested in the product's settings (``QDRANT: QdrantConfig``), it is read
     from its env (``QDRANT__URL``). ``PREFIX`` is put before the name of every
-    collection, for several apps on one server."""
+    collection, for several apps on one server. ``TIMEOUT``, in seconds, is how
+    long an answer is waited for: a search of a large collection that is not in
+    memory yet may take many."""
 
     URL: str = "http://localhost:6333"
     API_KEY: SecretStr | None = None
     PREFIX: str = ""
+    TIMEOUT: int = Field(default=60, ge=1)
 
 
 class QdrantClient(BaseService):
@@ -30,6 +33,7 @@ class QdrantClient(BaseService):
         client = AsyncQdrantClient(
             url=self._config.URL,
             api_key=key.get_secret_value() if key else None,
+            timeout=self._config.TIMEOUT,
             check_compatibility=False,  # It asks the server while being created.
         )
         try:
