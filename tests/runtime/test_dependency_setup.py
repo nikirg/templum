@@ -115,3 +115,34 @@ async def test_setup_runs_everything_inside_async_with() -> None:
             raise OSError("failed")
 
     assert calls == ["init pool", "work", "dispose pool"]
+
+
+class Store[T](BaseService):
+    """A generic service: one is made for each kind of what it keeps."""
+
+
+class Note: ...
+
+
+class Photo: ...
+
+
+def test_generic_services_are_told_apart_by_what_they_are_made_of() -> None:
+    notes, photos = Store[Note](), Store[Photo]()
+    setup = AppSetup(notes, photos)
+
+    assert setup.get(Store[Note]) is notes
+    assert setup.get(Store[Photo]) is photos
+    with pytest.raises(ValueError, match=r"Store\[Note\] is already registered"):
+        setup.register(Store[Note]())
+    with pytest.raises(LookupError, match=r"Store\[int\] is not registered"):
+        setup.get(Store[int])
+
+
+def test_a_generic_service_made_without_its_parameters_is_known_by_its_class() -> None:
+    store = Store()
+    setup = AppSetup(store)
+
+    assert setup.get(Store) is store
+    with pytest.raises(ValueError, match="Store is already registered"):
+        setup.register(Store())

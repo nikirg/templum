@@ -1,17 +1,16 @@
 """Long work in the background that is remembered: what waits, what runs, what
 failed and why.
 
-Each kind of work has a model that says what to work on, and a service and a
-handler of its own::
+Each kind of work has a model that says what to work on, and a task service
+of its own, made of it; a method of the service the work belongs to does it::
 
     class IndexDocument(BaseModel):
         document_id: UUID
 
-    class IndexDocumentTaskService(TaskService[IndexDocument]): ...
+    task_service = TaskService[IndexDocument](task_repository, task_queue)
+    task_service.register(document_service.index)
 
-    class IndexDocumentHandler(BaseTaskHandler[IndexDocument]): ...
-
-The service keeps tasks in any ``BaseRepository`` and their order in any
+The task service keeps tasks in any ``BaseRepository`` and their order in any
 ``BaseQueue``, such as ``PostgresRepository(pool, Task[IndexDocument])``
 and ``PostgresQueue(pool, Task[IndexDocument])``. The table of the repository is created by a
 migration of the product, that of the queue is in the docstring of
