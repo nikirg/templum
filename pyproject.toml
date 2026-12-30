@@ -1,7 +1,7 @@
 [project]
 name = "templum"
 version = "0.7.2"
-description = "Project scaffold generator"
+description = "Opinionated Python framework for code written by LLMs"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
