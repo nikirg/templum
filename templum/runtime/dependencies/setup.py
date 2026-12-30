@@ -52,7 +52,22 @@ class DependencySetup:
         self._dependencies[key] = dependency
 
     def get[T](self, dependency_type: type[T]) -> T:
+        """Asked by its class, a generic one registered with its parameters is
+        found too, when it is the only one of that class: ``UserService`` gives
+        the ``UserService[Employee]`` of the setup."""
         dependency = self._dependencies.get(dependency_type)
+        if dependency is None and get_origin(dependency_type) is None:
+            made_of = [
+                found
+                for key, found in self._dependencies.items()
+                if get_origin(key) is dependency_type
+            ]
+            if len(made_of) > 1:
+                raise LookupError(
+                    f"{type_name(dependency_type)} is registered "
+                    f"{len(made_of)} times: ask for it with its parameters"
+                )
+            dependency = made_of[0] if made_of else None
         if dependency is None:
             raise LookupError(
                 f"{type_name(dependency_type)} is not registered in {type(self).__name__}"

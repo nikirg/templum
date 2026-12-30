@@ -139,6 +139,16 @@ def test_generic_services_are_told_apart_by_what_they_are_made_of() -> None:
         setup.get(Store[int])
 
 
+def test_a_generic_service_is_found_by_its_class_when_it_is_the_only_one() -> None:
+    notes = Store[Note]()
+    setup = AppSetup(notes)
+
+    assert setup.get(Store) is notes
+    setup.register(Store[Photo]())
+    with pytest.raises(LookupError, match="Store is registered 2 times"):
+        setup.get(Store)
+
+
 def test_a_generic_service_made_without_its_parameters_is_known_by_its_class() -> None:
     store = Store()
     setup = AppSetup(store)
