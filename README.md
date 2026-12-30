@@ -3,7 +3,7 @@
 [![PyPI version](https://img.shields.io/pypi/v/templum)](https://pypi.org/project/templum/)
 [![PyPI downloads](https://img.shields.io/pypi/dm/templum)](https://pypi.org/project/templum/)
 
-Templum generates a Python project in which every part has its place, gives it ready parts for storages, queues and authentication, and checks that the code keeps its shape. People and AI agents then write it the same way.
+Templum is an opinionated Python framework that helps LLMs write clean code fast. Every part of a project has one place and one way to be written, so an agent spends its effort on your logic, not on the architecture.
 
 ```bash
 uvx templum web shop    # an api on FastAPI
@@ -13,6 +13,13 @@ uvx templum lib shop    # a library
 cd shop
 uv run shop serve uvicorn --reload    # of the api: http://localhost:8000/docs
 ```
+
+## Why an agent writes well here
+
+- **It knows the rules**: every project comes with a `CLAUDE.md`: the layers, the style, examples.
+- **It writes less**: storages, queues, users and authentication are ready.
+- **It starts from stubs**: `uv run templum add service <name>` lays out the files and says what goes where.
+- **It sees its mistakes**: `uv run templum check` takes about a second, fixes what it can and names what is wrong.
 
 ## How a project is made
 
@@ -55,14 +62,6 @@ class AppSetup(DependencySetup):
         self.register(pool)
         self.register(document_service)
 ```
-
-## Commands of a project
-
-| Command | What it does |
-| ------- | ------------ |
-| `uv run templum add service <name>` | adds a service with stubs |
-| `uv run templum add integration <name>` | adds a way to an outside system |
-| `uv run templum check` | runs ruff, ty and the rules of templum, fixes what it can |
 
 ## Batteries
 
