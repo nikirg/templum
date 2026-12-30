@@ -23,7 +23,7 @@ A battery is a part that is ready to use. There are two kinds of them, as of the
 | `templum.batteries.services.…` | What |
 | ------------------------------ | ---- |
 | `users`     | `User`, `UserService`, `UserTokenVerifier`, `SessionCookie`, `login_router`: passwords, roles, tokens; `class Employee(User)` adds fields |
-| `tasks`     | `Task`, `TaskService`, `BaseTaskHandler`: long work that is remembered, cancelled and retried |
+| `tasks`     | `Task`, `TaskService[Model]`: long work that is remembered, cancelled and retried, done by a method of a service |
 | `scheduler` | `SchedulerService`, `BaseScheduledTask`, `schedule_router`: tasks on cron schedules |
 | `health`    | `HealthChecks`, `health_router`; the checks are in `impl/` |
 

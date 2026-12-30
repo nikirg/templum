@@ -1,6 +1,6 @@
 [project]
 name = "templum"
-version = "0.7.1"
+version = "0.7.2"
 description = "Project scaffold generator"
 readme = "README.md"
 requires-python = ">=3.13"

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import timedelta
 from uuid import UUID
 
@@ -17,24 +18,25 @@ from templum.batteries.services.tasks.handler import BaseTaskHandler
 from templum.batteries.services.tasks.schemas import Task, TaskStatus
 from templum.runtime.background_loop import BackgroundLoop
 from templum.runtime.clock import utc_now
+from templum.runtime.dependencies.setup import known_type, type_name
 from templum.runtime.service import BaseService
 
 logger = logging.getLogger("templum.tasks")
 
+type TaskHandling[T: BaseModel] = Callable[[Task[T]], Awaitable[None]]
+
 
 class TaskService[T: BaseModel](BaseService):
     """Adds tasks of one kind, does them in the background, cancels and retries
-    them. Every kind is a class of its own, so that the setup and routes can
-    tell them apart::
+    them. Created with the model of its kind, it is told apart from the others
+    by it, in the setup and in routes; it needs no class of its own. A task is
+    done by the method of the service the work belongs to::
 
-        class IndexDocumentTaskService(TaskService[IndexDocument]): ...
-
-        task_service = IndexDocumentTaskService(task_repository, task_queue)
+        task_service = TaskService[IndexDocument](task_repository, task_queue)
         document_service = DocumentService(document_repository, task_service)
-        index_document_handler = IndexDocumentHandler(document_service)
-        task_service.register(index_document_handler)
+        task_service.register(document_service.index)
 
-    In the setup register it after the services its handler uses: it starts
+    In the setup register it after the services that do its tasks: it starts
     after them and stops before them.
 
     ``concurrency`` tasks run side by side in each process. For IO only.
@@ -59,20 +61,30 @@ class TaskService[T: BaseModel](BaseService):
         self._queue = queue
         self._max_crashes = max_crashes
         self._check_every = check_every
-        self._handler: BaseTaskHandler[T] | None = None
+        self._handle: TaskHandling[T] | None = None
         self._running = BackgroundLoop(self._run_next, concurrency)
 
-    def register(self, handler: BaseTaskHandler[T]) -> None:
-        """Not given to ``__init__``, because a handler often calls the service
-        that adds its tasks."""
-        if self._handler is not None:
-            raise ValueError(f"{type(self).__name__} already has a handler")
-        self._handler = handler
+    def register(self, handle: TaskHandling[T] | BaseTaskHandler[T]) -> None:
+        """What does a task: a method of a service, ``document_service.index``,
+        that takes the task, or a ``BaseTaskHandler``. Not given to ``__init__``,
+        because the service doing the tasks often adds them too.
+
+        Returning makes the task done, an error makes it failed. After a restart
+        or a crash of the app a task is done again from the start, so it must do
+        no harm when done twice. A cancel stops it where it awaits, with
+        ``asyncio.CancelledError``, which must not be swallowed."""
+        if self._handle is not None:
+            raise ValueError(f"{self._name} already has a handler")
+        self._handle = handle.handle if isinstance(handle, BaseTaskHandler) else handle
 
     async def init(self) -> None:
-        if self._handler is None:
-            raise RuntimeError(f"{type(self).__name__} has no handler: register it")
+        if self._handle is None:
+            raise RuntimeError(f"{self._name} has no handler: register it")
         await self._running.init()
+
+    @property
+    def _name(self) -> str:
+        return type_name(known_type(self))
 
     async def dispose(self) -> None:
         """Stops the tasks in progress and queues them to be run again."""
@@ -173,10 +185,10 @@ class TaskService[T: BaseModel](BaseService):
         await self._finish_after(work, message, task)
 
     async def _work(self, task: Task[T]) -> None:
-        if self._handler is None:
+        if self._handle is None:
             raise RuntimeError("no handler")
         # A copy: what the handler does to it must not be stored.
-        await self._handler.handle(task.model_copy(deep=True))
+        await self._handle(task.model_copy(deep=True))
 
     async def _watch(
         self, message: Message[Task[T]], task: Task[T], work: asyncio.Task[None]

@@ -6,8 +6,10 @@ from templum.batteries.services.tasks.schemas import Task
 
 
 class BaseTaskHandler[T: BaseModel](ABC):
-    """Does the tasks of one ``TaskService``. There is one for all of them, so
-    it keeps nothing about a task. The product takes the services it calls in
+    """Does the tasks of one ``TaskService``, when a method of a service cannot:
+    usually ``TaskService.register`` takes the method of the service the work
+    belongs to, and no handler class is written. There is one for all the
+    tasks, so it keeps nothing about a task; it takes the services it calls in
     ``__init__``::
 
         class IndexDocumentHandler(BaseTaskHandler[IndexDocument]):

@@ -2,7 +2,7 @@ import logging
 from collections.abc import AsyncGenerator, Iterable
 from contextlib import asynccontextmanager
 from functools import cached_property
-from typing import TYPE_CHECKING, Self, cast
+from typing import TYPE_CHECKING, Any, Self, cast, get_origin
 
 from templum.runtime.service import BaseService
 
@@ -26,28 +26,36 @@ class DependencySetup:
 
         async with AppSetup(config) as setup:
             await setup.get(ReportService).build()
+
+    A generic service is told apart by what it is made of: one created as
+    ``TaskService[IndexDocument](...)`` is registered, and got, as
+    ``TaskService[IndexDocument]``; no class of its own is needed.
     """
 
     # Created on first use, so that a product's __init__ has no super() to call.
     @cached_property
-    def _dependencies(self) -> dict[type, BaseService]:
+    def _dependencies(self) -> dict[Any, BaseService]:
         return {}
 
     def register(self, dependency: BaseService, as_type: type | None = None) -> None:
         """Make the dependency available under its own class, or under
-        ``as_type``: the interface it implements."""
-        key = as_type or type(dependency)
-        if not isinstance(dependency, key):
-            raise TypeError(f"{type(dependency).__name__} is not a {key.__name__}")
+        ``as_type``: the interface it implements. A generic one created with
+        its parameters, ``TaskService[IndexDocument](...)``, is available under
+        that, ``TaskService[IndexDocument]``."""
+        key = as_type or known_type(dependency)
+        if not isinstance(dependency, get_origin(key) or key):
+            raise TypeError(
+                f"{type_name(known_type(dependency))} is not a {type_name(key)}"
+            )
         if key in self._dependencies:
-            raise ValueError(f"{key.__name__} is already registered")
+            raise ValueError(f"{type_name(key)} is already registered")
         self._dependencies[key] = dependency
 
     def get[T](self, dependency_type: type[T]) -> T:
         dependency = self._dependencies.get(dependency_type)
         if dependency is None:
             raise LookupError(
-                f"{dependency_type.__name__} is not registered in {type(self).__name__}"
+                f"{type_name(dependency_type)} is not registered in {type(self).__name__}"
             )
         return cast(T, dependency)
 
@@ -85,12 +93,29 @@ class DependencySetup:
             yield
 
 
+def known_type(dependency: object) -> Any:
+    """The type a dependency is known by: ``TaskService[IndexDocument]`` for one
+    created so, which Python remembers in ``__orig_class__``; else its class."""
+    return getattr(dependency, "__orig_class__", type(dependency))
+
+
+def type_name(key: Any) -> str:
+    """``TaskService[IndexDocument]`` rather than the path of every module."""
+    origin = get_origin(key)
+    if origin is None:
+        return getattr(key, "__name__", repr(key))
+    arguments = ", ".join(
+        type_name(argument) for argument in getattr(key, "__args__", ())
+    )
+    return f"{origin.__name__}[{arguments}]"
+
+
 async def _dispose(dependencies: Iterable[BaseService]) -> list[Exception]:
     errors: list[Exception] = []
     for dependency in dependencies:
         try:
             await dependency.dispose()
         except Exception as error:
-            logger.exception("disposing %s failed", type(dependency).__name__)
+            logger.exception("disposing %s failed", type_name(known_type(dependency)))
             errors.append(error)
     return errors

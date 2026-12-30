@@ -36,7 +36,8 @@ class Name(BaseModel):
     name: str
 
 
-class CountTaskService(TaskService[Count]): ...
+class CountTaskService(TaskService[Count]):
+    """The old way, still taken: a class of its own and a handler class."""
 
 
 class CountHandler(BaseTaskHandler[Count]):
@@ -138,10 +139,9 @@ def service_with(
     function: Callable[[Task[Count]], Awaitable[None]],
     concurrency: int = 1,
     max_crashes: int = 3,
-) -> CountTaskService:
-    service = CountTaskService(repository, queue, concurrency, max_crashes, OFTEN)
-    count_handler = CountHandler(function)
-    service.register(count_handler)
+) -> TaskService[Count]:
+    service = TaskService[Count](repository, queue, concurrency, max_crashes, OFTEN)
+    service.register(function)
     return service
 
 
@@ -339,19 +339,31 @@ async def test_attempt_that_lost_its_task_changes_nothing(
 async def test_service_has_one_handler(
     repository: MemoryRepository, queue: MemoryQueue
 ) -> None:
-    service = CountTaskService(repository, queue)
-    with pytest.raises(RuntimeError, match="CountTaskService has no handler"):
+    service = TaskService[Count](repository, queue)
+    with pytest.raises(RuntimeError, match=r"TaskService\[Count\] has no handler"):
         await service.init()
-    service.register(CountHandler(nothing))
-    with pytest.raises(ValueError, match="already has a handler"):
-        service.register(CountHandler(nothing))
+    service.register(nothing)
+    with pytest.raises(ValueError, match=r"TaskService\[Count\] already has a handler"):
+        service.register(nothing)
 
 
-class NameTaskService(TaskService[Name]): ...
+@pytest.mark.asyncio
+async def test_a_class_of_its_own_and_a_handler_class_still_work(
+    repository: MemoryRepository, queue: MemoryQueue
+) -> None:
+    done: list[int] = []
+
+    async def count(task: Task[Count]) -> None:
+        done.append(task.body.number)
+
+    service = CountTaskService(repository, queue, check_every=OFTEN)
+    service.register(CountHandler(count))
+    async with running(service):
+        await until(service, await service.add(count_task(7)), TaskStatus.DONE)
+    assert done == [7]
 
 
-class NameHandler(BaseTaskHandler[Name]):
-    async def handle(self, task: Task[Name]) -> None: ...
+async def name_nothing(task: Task[Name]) -> None: ...
 
 
 @pytest.mark.asyncio
@@ -365,12 +377,12 @@ async def test_kinds_are_apart_in_postgres(task_pool: PostgresPool) -> None:
         PostgresQueue(task_pool, Task[Count]),
         nothing,
     )
-    names = NameTaskService(
+    names = TaskService[Name](
         PostgresRepository(task_pool, Task[Name]),
         PostgresQueue(task_pool, Task[Name]),
         check_every=OFTEN,
     )
-    names.register(NameHandler())
+    names.register(name_nothing)
     waiting = await names.add(Task(body=Name(name="one")))
     async with running(counts):
         await until(counts, await counts.add(count_task(1)), TaskStatus.DONE)

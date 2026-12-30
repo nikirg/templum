@@ -84,28 +84,25 @@ The queue is named after its model, like a table: `count_words`. The first `pop`
 A queue forgets a message once it is acknowledged. When people have to see what runs and what failed, to cancel or to retry it, use the battery `tasks`. It keeps tasks in any `BaseRepository` and their order in any `BaseQueue`:
 
 ```python
-class CountWordsTaskService(TaskService[CountWords]): ...
+class DocumentService(BaseService):
+    def __init__(self, ..., count_words_tasks: TaskService[CountWords]) -> None: ...
 
-
-class CountWordsHandler(BaseTaskHandler[CountWords]):
-    def __init__(self, document_service: DocumentService) -> None:
-        self._document_service = document_service
-
-    async def handle(self, task: Task[CountWords]) -> None:
-        await self._document_service.count_words(task.body.document_id)
+    async def count_words(self, task: Task[CountWords]) -> None:
+        ...  # the work, on task.body.document_id
 
 
 # app/setup.py
 count_words_task_repository = PostgresRepository(pool, Task[CountWords])
 count_words_task_queue = PostgresQueue(pool, Task[CountWords])
-count_words_task_service = CountWordsTaskService(
+count_words_task_service = TaskService[CountWords](
     count_words_task_repository, count_words_task_queue, concurrency=2
 )
 
 document_service = DocumentService(document_repository, count_words_task_service)
-count_words_handler = CountWordsHandler(document_service)
-count_words_task_service.register(count_words_handler)
+count_words_task_service.register(document_service.count_words)
 ```
+
+The task service is made of its model, `TaskService[CountWords]`, and the setup and routes tell it apart from those of other kinds by it: no class of its own is written. Neither is a handler: the method of the service the work belongs to does the task.
 
 `add(Task(body=CountWords(...)))` queues a task; `get`, `cancel` and `retry` take its id. Every kind of work has a service, a table and a queue of its own, here `count_words_tasks`, so slow tasks of one kind do not hold up another.
 
